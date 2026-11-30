@@ -104,6 +104,45 @@
   .wrong { color: var(--bad); margin: 12px 0 0; }
   .once { margin-top: 14px; }
   .hint { background: var(--note); border-radius: 10px; padding: 10px 12px; font-size: 14px; margin: 14px 0 0; }
+  /* His phone: the draft waiting for him, and buttons that write his reply */
+  .mine {
+    background: var(--card); border: 1.5px solid var(--accent); border-radius: 14px;
+    padding: 14px; margin: 4px 0 18px;
+  }
+  .mine h2 { margin: 0; font-size: 17px; }
+  .mine .sub { margin-top: 2px; }
+  .mine ul { margin: 10px 0 0; font-size: 15px; }
+  .mine .go { margin-top: 14px; }
+  .mine details { margin-top: 12px; font-size: 14px; }
+  .mine summary { color: var(--accent); cursor: pointer; }
+  .mine details li { font-size: 14px; }
+  .seg { display: flex; margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .seg button {
+    flex: 1; font: inherit; font-size: 15px; padding: 9px 6px; border: 0; background: var(--bg); color: var(--ink);
+  }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; font-weight: 600; }
+  .acts { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .acts p { margin: 8px 0 6px; font-size: 14px; color: var(--muted); }
+  .acts p b { color: var(--ink); }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    font: inherit; font-size: 15px; padding: 8px 12px; border-radius: 18px; min-height: 38px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--accent);
+  }
+  .ask { margin-top: 12px; }
+  .ask label { margin: 0 0 6px; font-size: 15px; }
+  .ask textarea {
+    width: 100%; font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--ink); resize: vertical;
+  }
+  .ask .row { display: flex; gap: 8px; margin-top: 8px; }
+  .ask .row .go { margin-top: 0; flex: 1; }
+  .ask .row .chip { flex: none; }
+  .done { background: var(--note); border-radius: 10px; padding: 10px 12px; font-size: 14px; margin: 12px 0 0; }
+  .message { margin-top: 10px; }
+  .link {
+    font: inherit; font-size: 13px; color: var(--accent); background: none; border: 0; padding: 8px 0;
+  }
 </style>
 </head>
 <body>
@@ -120,10 +159,27 @@
     <button class="go" id="go" type="submit">Open</button>
     <p class="wrong" id="wrong" hidden>That code didn't work. Try again.</p>
     <p class="sub once">This phone remembers it, so it's only needed once.</p>
+    <button class="link" id="cancel" type="button" hidden>Cancel</button>
   </form>
 </main>
 
 <main id="view" hidden>
+  <section class="mine" id="mine" hidden aria-live="polite">
+    <div id="mine-waiting">
+      <h2 id="mine-title"></h2>
+      <p class="sub" id="mine-made"></p>
+      <ul id="mine-notes"></ul>
+      <button class="go" id="mine-send" type="button"></button>
+      <div class="chips" style="margin-top:10px"><button class="chip" id="mine-note" type="button"></button></div>
+      <details id="mine-trips-box"><summary>Your trips</summary><ul id="mine-trips"></ul></details>
+      <div class="seg" id="seg">
+        <button id="see-draft" type="button">The draft</button>
+        <button id="see-hers" type="button"></button>
+      </div>
+    </div>
+    <p class="sub" id="mine-none"></p>
+    <p class="done" id="mine-done" hidden></p>
+  </section>
   <h1 id="title"></h1>
   <p class="sub" id="span"></p>
   <p class="sub" id="updated"></p>
@@ -144,11 +200,24 @@
     <p class="note" id="day-note" hidden></p>
     <ol class="times" id="day-items"></ol>
     <p class="sub zone">Times are Central time.</p>
+    <div class="acts" id="day-acts" hidden></div>
+    <div class="message" id="day-message" hidden><button class="chip" id="day-message-btn" type="button"></button></div>
   </section>
   <div id="weeks"></div>
   <p class="legend" id="legend"></p>
-  <p class="foot">Updates whenever a new schedule is sent.</p>
+  <p class="foot">Updates whenever a new schedule is sent.
+    <span id="foot-message" hidden><br><button class="link" id="message" type="button"></button></span>
+    <br><button class="link" id="switch" type="button">Use a different code</button></p>
 </main>
+
+<form class="ask" id="ask" hidden autocomplete="off">
+  <label for="ask-input" id="ask-label"></label>
+  <textarea id="ask-input" rows="1" autocapitalize="sentences"></textarea>
+  <div class="row">
+    <button class="go" type="submit">Write the reply</button>
+    <button class="chip" id="ask-cancel" type="button">Cancel</button>
+  </div>
+</form>
 
 <main id="trouble" hidden>
   <div class="card">
