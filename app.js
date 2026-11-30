@@ -1,32 +1,59 @@
 // The schedule page: unlocked once with the code, then always the latest
-// schedule — looked for again each time the page is opened
+// schedule — looked for again each time the page is opened.
+//
+// Her code opens data.json: what she was last sent. His own code opens
+// draft.json: the draft waiting for him (her code can't open it), with
+// buttons that write his reply to the draft in Mail — the notifier reads it
+// as if he'd answered the draft email. It also holds her key, so his phone
+// shows her page too.
 import { words, fromBase64, toBase64, keyFor, open } from './crypto.js';
 import { dayAt, isoDate, firstPick } from './days.js';
+import { mailto, dayButtons } from './reply.js';
 
-const KEY = 'schedule-key';     // {salt, key}: the code's key, on this phone only
-const TRY_AT = 6;               // digits typed: try the code without waiting for Open
+const KEY = 'schedule-key';             // {salt, key}: her code's key, on this phone only
+const HIS_KEY = 'schedule-draft-key';   // {salt, key}: his code's key, on his phone only
+const TRY_AT = 6;                       // digits typed: try the code without waiting for Open
 const $ = id => document.getElementById(id);
 let box = null;                 // data.json as last fetched, still encrypted
-let shown = null;               // ...and the one on screen (its iv)
+let draftBox = null;             // draft.json, on his phone
+let shown = null;               // the files on screen (their ivs), so they're drawn once
+let her = null;                 // data.json opened
+let mine = null;                // draft.json opened: {wife, to, her_key, draft}
+let seeing = 'draft';           // on his phone: 'draft' or 'hers'
 let trying = false;
 let days = [];                  // each day in detail, and where it is on the picture
 let boxes = [];
 let picked = null;              // the day whose details are showing
+let data = null;                // what's on screen
 
-function savedKey() {
+function saved(name) {
   try {
-    return JSON.parse(localStorage.getItem(KEY));
+    return JSON.parse(localStorage.getItem(name));
   } catch {
     return null;
   }
+}
+
+function keep(name, value) {
+  try {
+    localStorage.setItem(name, JSON.stringify(value));
+  } catch {}
+}
+
+function forget(name) {
+  try {
+    localStorage.removeItem(name);
+  } catch {}
 }
 
 function screen(name) {
   for (const id of ['loading', 'lock', 'view', 'trouble']) $(id).hidden = id !== name;
 }
 
-async function fetchBox() {
-  const response = await fetch(`data.json?t=${Date.now()}`, { cache: 'no-store' });
+// One of the page's files; null when it isn't there (draft.json before his code is set)
+async function fetchFile(name) {
+  const response = await fetch(`${name}?t=${Date.now()}`, { cache: 'no-store' });
+  if (response.status === 404) return null;
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
 }
@@ -44,12 +71,28 @@ function element(tag, text) {
   return el;
 }
 
-function show(data) {
-  shown = box.iv;
+// Everything on screen, from what's been opened
+function render() {
+  const draft = mine && mine.draft;
+  const drafting = Boolean(draft && draft.page && seeing === 'draft');
+  data = drafting ? draft.page : her;
+  $('mine').hidden = !mine;
+  if (mine) minePanel(draft, drafting);
+  if (!data) {
+    // His phone with no page of hers to show yet, and no draft drawn
+    $('title').textContent = 'Schedule';
+    for (const id of ['span', 'updated', 'note', 'frame', 'tip', 'zoom', 'day', 'weeks', 'legend'])
+      $(id).hidden = true;
+    screen('view');
+    return;
+  }
+  for (const id of ['span', 'updated', 'frame', 'zoom', 'weeks', 'legend']) $(id).hidden = false;
   document.title = data.title;
-  $('title').textContent = data.title;
+  $('title').textContent = drafting ? `${data.title} — draft` : data.title;
   $('span').textContent = data.span;
-  $('updated').textContent = `Updated ${data.updated_text} (${ago(data.updated)})`;
+  $('updated').textContent = drafting
+    ? `Not sent to ${mine.wife} yet`
+    : `Updated ${data.updated_text} (${ago(data.updated)})`;
   $('note').hidden = !data.note;
   $('note-label').textContent = data.note_label || '';
   $('note-text').textContent = data.note || '';
@@ -64,9 +107,67 @@ function show(data) {
   days = data.days || [];
   boxes = data.boxes || [];
   $('tip').hidden = !days.length;
+  // Her button to message him: not on his own phone
+  $('foot-message').hidden = Boolean(mine) || !data.message_to;
+  $('message').textContent = data.message_label || '';
+  $('day-message-btn').textContent = `${data.message_label || ''} about this day`;
   // A day named in the address, the one already showing, today, or the first
   pick(firstPick(days, decodeURIComponent(location.hash.slice(1)), picked, isoDate(new Date())));
   screen('view');
+}
+
+// The top of the page on his phone: the draft waiting for him, or that nothing is
+function minePanel(draft, drafting) {
+  $('mine-waiting').hidden = !draft;
+  $('mine-none').hidden = Boolean(draft);
+  $('mine-none').textContent = `Nothing waiting for you. This is what ${mine.wife} has.`;
+  if (!draft) return;
+  $('mine-title').textContent = `Draft #${draft.id} · not sent to ${mine.wife} yet`;
+  $('mine-made').textContent = draft.page
+    ? `Made ${draft.made}. Tap a day to change it.`
+    : `Made ${draft.made}. It's in your email (drafts from now on show here too).`;
+  const lines = [...draft.notes, ...draft.changes.map(line => `Changed: ${line}`)];
+  $('mine-notes').replaceChildren(...lines.map(line => element('li', line)));
+  $('mine-notes').hidden = !lines.length;
+  $('mine-send').textContent = `Send to ${mine.wife}`;
+  $('mine-note').textContent = `Note for ${mine.wife}…`;
+  $('mine-trips').replaceChildren(...draft.trips.map(([label, text]) => element('li', `${label}  ${text}`)));
+  $('mine-trips-box').hidden = !draft.trips.length;
+  $('seg').hidden = !draft.page;
+  $('see-hers').textContent = `What ${mine.wife} has`;
+  $('see-draft').setAttribute('aria-pressed', String(drafting));
+  $('see-hers').setAttribute('aria-pressed', String(!drafting));
+}
+
+// His reply to the draft, written in Mail for him to send
+function reply(line, what) {
+  const draft = mine.draft;
+  location.href = mailto(mine.to, draft.subject, `${line}\n`);
+  closeAsk();
+  $('mine-done').textContent = what === 'send'
+    ? `Mail has your reply. Tap Send there, and ${mine.wife} gets it a minute or two later.`
+    : `Mail has your reply ("${line}"). Tap Send there; the corrected draft shows here a few minutes later.`;
+  $('mine-done').hidden = false;
+}
+
+// A question before the reply (a time, a flight, a note), asked in place
+function ask(where, label, hint, build) {
+  const form = $('ask');
+  $('ask-label').textContent = label;
+  $('ask-input').placeholder = hint;
+  $('ask-input').value = '';
+  form.onsubmit = event => {
+    event.preventDefault();
+    const text = $('ask-input').value.trim().replace(/\s*\n\s*/g, ' ');   // one line
+    if (text) reply(build(text));
+  };
+  where.after(form);
+  form.hidden = false;
+  $('ask-input').focus();
+}
+
+function closeAsk() {
+  $('ask').hidden = true;
 }
 
 // One day's details under the picture, and that day outlined on it
@@ -75,6 +176,7 @@ function pick(date) {
   $('day').hidden = i < 0;
   $('mark').hidden = true;
   if (i < 0) return;
+  if (picked !== date) closeAsk();
   picked = date;
   const day = days[i];
   $('day-title').textContent = day.title;
@@ -91,6 +193,8 @@ function pick(date) {
   }));
   $('prev').disabled = i === 0;
   $('next').disabled = i === days.length - 1;
+  dayActions(day);
+  $('day-message').hidden = Boolean(mine) || !data.message_to;
   const spot = boxes.find(b => b[0] === date);
   if (spot) {
     const [, x0, y0, x1, y1] = spot;
@@ -100,31 +204,110 @@ function pick(date) {
   }
 }
 
+// On the draft, on his phone: what he can change about the day
+function dayActions(day) {
+  const draft = mine && mine.draft;
+  const groups = draft && data === draft.page ? dayButtons(draft.actions[day.date]) : [];
+  $('day-acts').hidden = !groups.length;
+  $('day-acts').replaceChildren(...groups.flatMap(({ title, buttons }) => {
+    const heading = document.createElement('p');
+    heading.append(element('b', title));
+    const row = document.createElement('div');
+    row.className = 'chips';
+    row.append(...buttons.map(button => {
+      const chip = element('button', button.text);
+      chip.type = 'button';
+      chip.className = 'chip';
+      chip.addEventListener('click', () => button.ask
+        ? ask(row, button.ask, button.hint, button.line)
+        : reply(button.line));
+      return chip;
+    }));
+    return [heading, row];
+  }));
+}
+
 function step(by) {
   const next = days[days.findIndex(day => day.date === picked) + by];
   if (next) pick(next.date);
 }
 
-async function refresh() {
+// Opens a fetched file with a key this phone kept; null if it won't
+async function opened(file, name) {
+  const key = saved(name);
+  if (!file || !key || key.salt !== file.kdf.salt) return null;
   try {
-    box = await fetchBox();
+    return await open(file, fromBase64(key.key));
+  } catch {
+    return null;
+  }
+}
+
+async function refresh() {
+  const hisPhone = Boolean(saved(HIS_KEY));
+  try {
+    const [hers, his] = await Promise.all([fetchFile('data.json'),
+                                           hisPhone ? fetchFile('draft.json') : null]);
+    if (!hers) throw new Error('no data.json');
+    [box, draftBox] = [hers, his];
   } catch {
     if (!box) {
       screen('trouble');
       return;
     }
   }
-  if (box.iv === shown) return;
-  const saved = savedKey();
-  if (saved && saved.salt === box.kdf.salt) {
-    try {
-      show(await open(box, fromBase64(saved.key)));
-      return;
-    } catch {
-      localStorage.removeItem(KEY);
+  const now = `${box.iv} ${draftBox ? draftBox.iv : ''}`;
+  if (now === shown) return;
+  if (hisPhone && draftBox) {
+    const his = await opened(draftBox, HIS_KEY);
+    if (his) {
+      mine = his;
+      keep(KEY, his.her_key);           // his phone shows her page too
+    } else if (draftBox.kdf.salt !== (saved(HIS_KEY) || {}).salt || !mine) {
+      forget(HIS_KEY);                 // his code changed: asked for again
+      mine = null;
     }
   }
+  her = await opened(box, KEY);
+  if (!her) forget(KEY);
+  if (!her && !mine) {
+    showLock(false);
+    return;
+  }
+  shown = now;
+  render();
+}
+
+function showLock(cancel) {
+  $('cancel').hidden = !cancel;
+  $('wrong').hidden = true;
+  $('passphrase').value = '';
   screen('lock');
+}
+
+// A code: hers opens data.json; his opens draft.json (and, through it, hers)
+async function tryCode(code) {
+  try {
+    const key = await keyFor(code, box.kdf);
+    her = await open(box, key);
+    keep(KEY, { salt: box.kdf.salt, key: toBase64(key) });
+    forget(HIS_KEY);                   // her code on this phone: her page, no drafts
+    mine = null;
+    return true;
+  } catch {}
+  const file = draftBox || await fetchFile('draft.json').catch(() => null);
+  if (!file) return false;
+  try {
+    const key = await keyFor(code, file.kdf);
+    mine = await open(file, key);
+    draftBox = file;
+    keep(HIS_KEY, { salt: file.kdf.salt, key: toBase64(key) });
+    keep(KEY, mine.her_key);
+    her = await opened(box, KEY);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function unlock(code) {
@@ -132,20 +315,26 @@ async function unlock(code) {
   trying = true;
   $('wrong').hidden = true;
   $('go').disabled = true;
+  let ok = false;
   try {
-    const key = await keyFor(code, box.kdf);
-    const data = await open(box, key);
-    // Kept for good: the code is never asked for again on this phone
-    localStorage.setItem(KEY, JSON.stringify({ salt: box.kdf.salt, key: toBase64(key) }));
-    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-    $('passphrase').blur();
-    show(data);
-  } catch {
-    $('wrong').hidden = false;
+    ok = await tryCode(code);
   } finally {
-    $('passphrase').value = '';
     $('go').disabled = false;
     trying = false;
+  }
+  const typed = $('passphrase').value;
+  if (ok) {
+    // Kept for good: the code is never asked for again on this phone
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    $('passphrase').value = '';
+    $('passphrase').blur();
+    seeing = 'draft';
+    shown = `${box.iv} ${draftBox && mine ? draftBox.iv : ''}`;
+    render();
+  } else if (typed !== code && typed.replace(/\D/g, '').length >= TRY_AT) {
+    unlock(typed);                      // more was typed meanwhile (a longer code)
+  } else if (typed === code) {
+    $('wrong').hidden = false;
   }
 }
 
@@ -156,9 +345,12 @@ $('unlock').addEventListener('submit', event => {
 // The number pad has no Go key: the 6th digit is enough
 $('passphrase').addEventListener('input', () => {
   const code = $('passphrase').value;
+  $('wrong').hidden = true;
   if (code.replace(/\D/g, '').length >= TRY_AT) unlock(code);
 });
 $('retry').addEventListener('click', refresh);
+$('cancel').addEventListener('click', () => screen('view'));
+$('switch').addEventListener('click', () => showLock(true));
 // Tapping a day on the picture shows its details
 $('pic').addEventListener('click', event => {
   const rect = $('picture').getBoundingClientRect();
@@ -174,6 +366,28 @@ $('zoom').addEventListener('click', () => {
   $('zoom').textContent = zoomed ? 'Zoom out' : 'Zoom in';
   const spot = boxes.find(b => b[0] === picked);     // the picked day stays in view
   if (zoomed && spot) $('frame').scrollLeft = spot[1] * $('pic').offsetWidth - 16;
+});
+// His buttons
+$('mine-send').addEventListener('click', () => reply('SEND', 'send'));
+$('mine-note').addEventListener('click', () => ask(
+  $('mine-note').parentElement, `A note for ${mine.wife}, in her email as you type it`,
+  'Your words', text => `note: ${text}`));
+$('ask-cancel').addEventListener('click', closeAsk);
+$('see-draft').addEventListener('click', () => {
+  seeing = 'draft';
+  render();
+});
+$('see-hers').addEventListener('click', () => {
+  seeing = 'hers';
+  render();
+});
+// Hers: an email to him, about the day showing or the schedule
+$('day-message-btn').addEventListener('click', () => {
+  const day = days.find(d => d.date === picked);
+  location.href = mailto(data.message_to, `About ${day ? day.title : 'the schedule'}`, '');
+});
+$('message').addEventListener('click', () => {
+  location.href = mailto(data.message_to, 'About the schedule', '');
 });
 // Back on screen (opened from the home screen again): look for a newer one
 document.addEventListener('visibilitychange', () => {
