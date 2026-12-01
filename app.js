@@ -25,6 +25,7 @@ let days = [];                  // each day in detail, and where it is on the pi
 let boxes = [];
 let picked = null;              // the day whose details are showing
 let data = null;                // what's on screen
+let doneFor;                    // the draft his last reply answered (null: none waited)
 
 function saved(name) {
   try {
@@ -120,7 +121,10 @@ function render() {
 function minePanel(draft, drafting) {
   $('mine-waiting').hidden = !draft;
   $('mine-none').hidden = Boolean(draft);
-  $('mine-none').textContent = `Nothing waiting for you. This is what ${mine.wife} has.`;
+  $('mine-none').textContent = `Nothing waiting for you. This is what ${mine.wife} has.`
+    + (mine.hers ? ' Tap a day to change it.' : '');
+  // "Mail has your reply" goes once the draft it made is here
+  if ((draft ? draft.id : null) !== doneFor) $('mine-done').hidden = true;
   if (!draft) return;
   $('mine-title').textContent = `Draft #${draft.id} · not sent to ${mine.wife} yet`;
   $('mine-made').textContent = draft.page
@@ -139,15 +143,24 @@ function minePanel(draft, drafting) {
   $('see-hers').setAttribute('aria-pressed', String(!drafting));
 }
 
+// What his day buttons answer on the page showing: the draft waiting for
+// him or, with none waiting, what she has (a new draft then has the change)
+function answering() {
+  if (!mine) return null;
+  if (mine.draft) return mine.draft.page && data === mine.draft.page ? mine.draft : null;
+  return mine.hers && data === her ? mine.hers : null;
+}
+
 // His reply to the draft, written in Mail for him to send
 function reply(line, what) {
-  const draft = mine.draft;
-  location.href = mailto(mine.to, draft.subject, `${line}\n`);
+  const to = answering() || mine.draft;
+  location.href = mailto(mine.to, to.subject, `${line}\n`);
   closeAsk();
   $('mine-done').textContent = what === 'send'
     ? `Mail has your reply. Tap Send there, and ${mine.wife} gets it a minute or two later.`
-    : `Mail has your reply ("${line}"). Tap Send there; the corrected draft shows here a few minutes later.`;
+    : `Mail has your reply ("${line}"). Tap Send there; ${mine.draft ? 'the corrected draft' : 'a draft with it'} shows here a few minutes later.`;
   $('mine-done').hidden = false;
+  doneFor = mine.draft ? mine.draft.id : null;
 }
 
 // A question before the reply (a time, a flight, a note), asked in place
@@ -204,10 +217,10 @@ function pick(date) {
   }
 }
 
-// On the draft, on his phone: what he can change about the day
+// On his phone: what he can change about the day
 function dayActions(day) {
-  const draft = mine && mine.draft;
-  const groups = draft && data === draft.page ? dayButtons(draft.actions[day.date]) : [];
+  const to = answering();
+  const groups = to ? dayButtons(to.actions[day.date]) : [];
   $('day-acts').hidden = !groups.length;
   $('day-acts').replaceChildren(...groups.flatMap(({ title, buttons }) => {
     const heading = document.createElement('p');
