@@ -19,6 +19,21 @@ export function dayAt(boxes, x, y, reach = 0.04) {
 export const isoDate = d =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+// A month as calendar rows, Sunday first: its dates ('2026-12-01') with null
+// for the blanks before the 1st and after the last, a multiple of 7 long.
+// month is 1–12.
+export function monthDays(year, month) {
+  const pad = n => String(n).padStart(2, '0');
+  const out = Array(new Date(year, month - 1, 1).getDay()).fill(null);
+  const count = new Date(year, month, 0).getDate();
+  for (let day = 1; day <= count; day++) out.push(`${year}-${pad(month)}-${pad(day)}`);
+  while (out.length % 7) out.push(null);
+  return out;
+}
+
+// The months ('2026-12') a set of dates touches, in order
+export const monthsOf = dates => [...new Set(dates.map(date => date.slice(0, 7)))].sort();
+
 // The day to show: the first of `wanted` the schedule has, else its first day
 export function firstPick(days, ...wanted) {
   for (const date of wanted) {
