@@ -20,11 +20,13 @@
     color-scheme: light dark;
     --bg: #f7f6f2; --card: #fcfcfb; --ink: #0b0b0b; --muted: #6b6963; --line: #e1e0d9;
     --accent: #256abf; --note: #efece3; --bad: #b42318;
+    --weekend: #f1efe8; --hatch: rgba(195, 194, 183, .5); --on-accent: #fff;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #161615; --card: #222220; --ink: #f2f1ed; --muted: #a8a69f; --line: #3a3936;
       --accent: #79a9ea; --note: #2b2a26; --bad: #f97066;
+      --weekend: #2a2926; --hatch: rgba(120, 118, 110, .5); --on-accent: #10233d;
     }
   }
   * { box-sizing: border-box; }
@@ -120,7 +122,7 @@
   .seg button {
     flex: 1; font: inherit; font-size: 15px; padding: 9px 6px; border: 0; background: var(--bg); color: var(--ink);
   }
-  .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; font-weight: 600; }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
   .acts { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
   .acts p { margin: 8px 0 6px; font-size: 14px; color: var(--muted); }
   .acts p b { color: var(--ink); }
@@ -142,6 +144,49 @@
   .message { margin-top: 10px; }
   .link {
     font: inherit; font-size: 13px; color: var(--accent); background: none; border: 0; padding: 8px 0;
+  }
+  .reload { padding: 4px 0 4px 6px; font-size: 14px; }
+  /* Weeks | Month, and the month view: a wall calendar, Sunday first */
+  .views { margin: 14px 0 0; }
+  .cal { margin-top: 14px; }
+  .cal-head { display: flex; align-items: center; gap: 8px; }
+  .cal-head h2 { flex: 1; text-align: center; margin: 0; font-size: 18px; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 12px 0 0; }
+  .stats div {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 6px;
+    text-align: center;
+  }
+  .stats b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .stats span { display: block; font-size: 12px; color: var(--muted); line-height: 1.25; }
+  .cal-part { font-size: 13px; margin: 6px 0 0; }
+  .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+  .cal-dow { margin-top: 12px; }
+  .cal-dow span { font-size: 12px; color: var(--muted); text-align: center; padding-bottom: 3px; }
+  .cell {
+    display: flex; flex-direction: column; gap: 3px; min-height: 64px; padding: 3px 3px 4px;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink);
+    font: inherit; text-align: left; overflow: hidden; cursor: pointer; min-width: 0;
+  }
+  .cell.blank { visibility: hidden; }
+  .cell.weekend { background: var(--weekend); }
+  .cell.none { opacity: .4; cursor: default; }
+  .cell.not-out {
+    background-image: repeating-linear-gradient(135deg, transparent 0 5px, var(--hatch) 5px 6.5px);
+  }
+  .cell.picked { outline: 2.5px solid var(--accent); outline-offset: -1px; }
+  .cell .n { font-size: 13px; font-weight: 600; line-height: 1.1; }
+  .cell.today .n { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+  .cell .track { position: relative; height: 8px; }
+  .cell .bar { position: absolute; top: 0; bottom: 0; border-radius: 2px; min-width: 3px; }
+  .bar.work { background: #256abf; }
+  .bar.stay { background: #86b6ef; }
+  .bar.drop { opacity: .35; }
+  .bar.trade { background-image: repeating-linear-gradient(45deg, transparent 0 3px, rgba(255,255,255,.55) 3px 5px); }
+  .bar.oncall { background: #eda100; top: 2px; bottom: 2px; }
+  .bar.pickup { background: #f9eac9; border: 1.5px solid #eda100; }
+  .cell .t {
+    font-size: 10.5px; line-height: 1.2; color: var(--muted); overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
   }
 </style>
 </head>
@@ -182,15 +227,35 @@
   </section>
   <h1 id="title"></h1>
   <p class="sub" id="span"></p>
-  <p class="sub" id="updated"></p>
+  <p class="sub" id="updated-line"><span id="updated"></span>
+    <button class="link reload" id="reload" type="button">Refresh</button></p>
   <div class="note" id="note" hidden><b id="note-label"></b> <span id="note-text"></span></div>
+  <div class="seg views" id="views" hidden>
+    <button id="view-weeks" type="button">Weeks</button>
+    <button id="view-month" type="button">Month</button>
+  </div>
   <div class="frame" id="frame">
     <div class="pic" id="pic"><img id="picture" alt=""><div class="mark" id="mark" hidden></div></div>
   </div>
-  <div class="tools">
+  <div class="tools" id="tools">
     <p class="tip" id="tip">Tap a day for its details.</p>
     <button class="zoom" id="zoom" type="button">Zoom in</button>
   </div>
+  <section class="cal" id="cal" hidden>
+    <div class="cal-head">
+      <button class="step" id="cal-prev" type="button" aria-label="Month before">‹</button>
+      <h2 id="cal-title"></h2>
+      <button class="step" id="cal-next" type="button" aria-label="Month after">›</button>
+    </div>
+    <div class="stats" id="cal-stats">
+      <div><b id="stat-tafh"></b><span>Time away (TAFH)</span></div>
+      <div><b id="stat-week"></b><span>Average per week</span></div>
+      <div><b id="stat-nights"></b><span>Nights away</span></div>
+    </div>
+    <p class="sub cal-part" id="cal-part" hidden></p>
+    <div class="cal-grid cal-dow"><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
+    <div class="cal-grid" id="cal-grid"></div>
+  </section>
   <section class="day" id="day" hidden aria-live="polite">
     <div class="day-head">
       <button class="step" id="prev" type="button" aria-label="Day before">‹</button>
