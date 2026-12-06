@@ -7,11 +7,12 @@
 // as if he'd answered the draft email. It also holds her key, so his phone
 // shows her page too.
 import { words, fromBase64, toBase64, keyFor, open } from './crypto.js';
-import { dayAt, isoDate, firstPick } from './days.js';
+import { dayAt, isoDate, firstPick, monthDays, monthsOf } from './days.js';
 import { mailto, dayButtons } from './reply.js';
 
 const KEY = 'schedule-key';             // {salt, key}: her code's key, on this phone only
 const HIS_KEY = 'schedule-draft-key';   // {salt, key}: his code's key, on his phone only
+const VIEW = 'schedule-view';           // 'weeks' or 'month': how this phone last looked
 const TRY_AT = 6;                       // digits typed: try the code without waiting for Open
 const $ = id => document.getElementById(id);
 let box = null;                 // data.json as last fetched, still encrypted
@@ -26,6 +27,8 @@ let boxes = [];
 let picked = null;              // the day whose details are showing
 let data = null;                // what's on screen
 let doneFor;                    // the draft his last reply answered (null: none waited)
+let view = 'weeks';             // the picture of the weeks, or the month view
+let month = null;               // '2026-12': the month the month view shows
 
 function saved(name) {
   try {
@@ -82,12 +85,19 @@ function render() {
   if (!data) {
     // His phone with no page of hers to show yet, and no draft drawn
     $('title').textContent = 'Schedule';
-    for (const id of ['span', 'updated', 'note', 'frame', 'tip', 'zoom', 'day', 'weeks', 'legend'])
+    for (const id of ['span', 'updated-line', 'note', 'views', 'frame', 'tools', 'cal', 'day', 'weeks', 'legend'])
       $(id).hidden = true;
     screen('view');
     return;
   }
-  for (const id of ['span', 'updated', 'frame', 'zoom', 'weeks', 'legend']) $(id).hidden = false;
+  for (const id of ['updated-line', 'zoom', 'legend']) $(id).hidden = false;
+  // Weeks (the picture) or the month view, when this schedule has one
+  const monthly = Boolean(data.cells) && view === 'month';
+  $('views').hidden = !data.cells;
+  $('view-weeks').setAttribute('aria-pressed', String(!monthly));
+  $('view-month').setAttribute('aria-pressed', String(monthly));
+  for (const id of ['span', 'frame', 'tools', 'weeks']) $(id).hidden = monthly;
+  $('cal').hidden = !monthly;
   document.title = data.title;
   $('title').textContent = drafting ? `${data.title} — draft` : data.title;
   $('span').textContent = data.span;
@@ -114,7 +124,98 @@ function render() {
   $('day-message-btn').textContent = `${data.message_label || ''} about this day`;
   // A day named in the address, the one already showing, today, or the first
   pick(firstPick(days, decodeURIComponent(location.hash.slice(1)), picked, isoDate(new Date())));
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);   // used once
+  if (monthly) drawMonth();
   screen('view');
+}
+
+const dayName = (date, options) => new Date(`${date}T12:00`).toLocaleDateString('en-US', options);
+
+// The month view: the month's totals, then a calendar of it, each day a strip
+// of its 24 hours (the picture's colors) and a word or two
+function drawMonth() {
+  const months = monthsOf(Object.keys(data.cells));
+  if (!months.includes(month)) month = picked && months.includes(picked.slice(0, 7)) ? picked.slice(0, 7) : months[0];
+  const at = months.indexOf(month);
+  $('cal-prev').disabled = at <= 0;
+  $('cal-next').disabled = at >= months.length - 1;
+  const [year, number] = month.split('-').map(Number);
+  $('cal-title').textContent = dayName(`${month}-01`, { month: 'long', year: 'numeric' });
+
+  const totals = (data.totals || {})[month];
+  const counted = Boolean(totals && totals.tafh);
+  $('cal-stats').hidden = !counted;
+  if (counted) {
+    $('stat-tafh').textContent = totals.tafh;
+    $('stat-week').textContent = totals.per_week;
+    $('stat-nights').textContent = String(totals.nights);
+  }
+  // Totals over part of the month: say which part, and why
+  const short = date => dayName(date, { month: 'short', day: 'numeric' });
+  let part = '';
+  if (!counted) {
+    part = "Nothing to count yet: this month's schedule isn't out.";
+  } else if (totals.from || totals.through) {
+    const after = totals.through && new Date(`${totals.through}T12:00`);
+    if (after) after.setDate(after.getDate() + 1);
+    const why = after && (data.cells[isoDate(after)] || {}).not_out ? " — the rest isn't out yet" : '';
+    part = `Totals for ${totals.from ? short(totals.from) : short(`${month}-01`)}`
+      + ` – ${totals.through ? short(totals.through) : 'the end of the month'}${why}.`;
+  }
+  $('cal-part').hidden = !part;
+  $('cal-part').textContent = part;
+
+  const today = isoDate(new Date());
+  $('cal-grid').replaceChildren(...monthDays(year, number).map(date => cellFor(date, today)));
+}
+
+function cellFor(date, today) {
+  const cell = date && data.cells[date];
+  const el = document.createElement(cell ? 'button' : 'div');
+  el.className = 'cell';
+  if (!date) {
+    el.classList.add('blank');
+    return el;
+  }
+  const weekday = new Date(`${date}T12:00`).getDay();
+  if (weekday === 0 || weekday === 6) el.classList.add('weekend');
+  if (date === today) el.classList.add('today');
+  if (date === picked) el.classList.add('picked');
+  el.append(element('span', String(Number(date.slice(8)))));
+  el.firstChild.className = 'n';
+  if (!cell) {
+    el.classList.add('none');            // before what this schedule kept
+    return el;
+  }
+  el.type = 'button';
+  if (cell.not_out) el.classList.add('not-out');
+  const track = document.createElement('div');
+  track.className = 'track';
+  for (const [x0, x1, kind] of cell.bars) {
+    const bar = document.createElement('i');
+    bar.className = `bar ${kind}`;
+    Object.assign(bar.style, { left: `${x0 * 100}%`, width: `${(x1 - x0) * 100}%` });
+    track.append(bar);
+  }
+  el.append(track);
+  const words = cell.text || (cell.not_out ? 'not out yet' : '');
+  if (words) {
+    el.append(element('span', words));
+    el.lastChild.className = 't';
+  }
+  el.setAttribute('aria-label', `${dayName(date, { weekday: 'long', month: 'short', day: 'numeric' })}: ${words || 'home'}`);
+  el.addEventListener('click', () => {
+    pick(date);
+    $('day').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+  return el;
+}
+
+function showView(which) {
+  view = which;
+  keep(VIEW, which);
+  if (which === 'month' && picked) month = picked.slice(0, 7);
+  render();
 }
 
 // The top of the page on his phone: the draft waiting for him, or that nothing is
@@ -208,6 +309,10 @@ function pick(date) {
   $('next').disabled = i === days.length - 1;
   dayActions(day);
   $('day-message').hidden = Boolean(mine) || !data.message_to;
+  if (!$('cal').hidden) {                 // the month view follows the day picked
+    month = date.slice(0, 7);
+    drawMonth();
+  }
   const spot = boxes.find(b => b[0] === date);
   if (spot) {
     const [, x0, y0, x1, y1] = spot;
@@ -374,6 +479,23 @@ $('pic').addEventListener('click', event => {
 });
 $('prev').addEventListener('click', () => step(-1));
 $('next').addEventListener('click', () => step(1));
+$('view-weeks').addEventListener('click', () => showView('weeks'));
+$('view-month').addEventListener('click', () => showView('month'));
+$('cal-prev').addEventListener('click', () => {
+  const months = monthsOf(Object.keys(data.cells));
+  month = months[Math.max(months.indexOf(month) - 1, 0)];
+  drawMonth();
+});
+$('cal-next').addEventListener('click', () => {
+  const months = monthsOf(Object.keys(data.cells));
+  month = months[Math.min(months.indexOf(month) + 1, months.length - 1)];
+  drawMonth();
+});
+// Refresh: the page loaded again, newest schedule and all, on the same day
+$('reload').addEventListener('click', () => {
+  if (picked) history.replaceState(null, '', `#${picked}`);
+  location.reload();
+});
 $('zoom').addEventListener('click', () => {
   const zoomed = $('frame').classList.toggle('zoomed');
   $('zoom').textContent = zoomed ? 'Zoom out' : 'Zoom in';
@@ -409,5 +531,6 @@ document.addEventListener('visibilitychange', () => {
 
 // Opened in Safari rather than from the home screen: say how to put it there
 if (navigator.standalone === false) $('hint').hidden = false;
+view = saved(VIEW) === 'month' ? 'month' : 'weeks';
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 refresh();
