@@ -149,6 +149,7 @@ function drawMonth() {
     $('stat-tafh').textContent = totals.tafh;
     $('stat-week').textContent = totals.per_week;
     $('stat-nights').textContent = String(totals.nights);
+    $('stat-off').textContent = totals.days_off == null ? '–' : String(totals.days_off);
   }
   // Totals over part of the month: say which part, and why
   const short = date => dayName(date, { month: 'short', day: 'numeric' });
@@ -189,6 +190,11 @@ function cellFor(date, today) {
   }
   el.type = 'button';
   if (cell.not_out) el.classList.add('not-out');
+  if (cell.off) {
+    const off = element('span', 'off');        // a day off, 2 AM to 2 AM
+    off.className = 'off';
+    el.firstChild.append(off);
+  }
   const track = document.createElement('div');
   track.className = 'track';
   for (const [x0, x1, kind] of cell.bars) {
@@ -203,7 +209,8 @@ function cellFor(date, today) {
     el.append(element('span', words));
     el.lastChild.className = 't';
   }
-  el.setAttribute('aria-label', `${dayName(date, { weekday: 'long', month: 'short', day: 'numeric' })}: ${words || 'home'}`);
+  el.setAttribute('aria-label', `${dayName(date, { weekday: 'long', month: 'short', day: 'numeric' })}: `
+    + `${cell.off ? 'day off' : ''}${cell.off && words ? ', ' : ''}${words || (cell.off ? '' : 'home')}`);
   el.addEventListener('click', () => {
     pick(date);
     $('day').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
