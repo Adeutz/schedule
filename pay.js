@@ -178,10 +178,16 @@ export function monthItems(month, pay, entries, whatIfs = []) {
                  date: line.date || null, credit: line.credit ?? 0, premium: line.premium || null,
                  perDiem: line.per_diem || 0, days: line.days ?? null, entered: line.credit != null, orphan: false, line });
   }
+  // What-ifs (his phone): a trip he might pick up, or one he might swap a
+  // trip of his for — the trip it replaces is out of the what-if's pay
   for (const w of whatIfs) {
     items.push({ id: w.id, kind: 'whatif', label: w.label || 'What if', date: w.date || null, credit: w.credit ?? 0,
                  premium: w.premium || null, perDiem: w.per_diem || 0, days: w.days ?? null,
-                 entered: true, orphan: false, line: w });
+                 entered: true, orphan: false, line: w, replaces: w.replaces || null });
+  }
+  const swapped = new Set(whatIfs.filter(w => w.replaces).map(w => w.replaces));
+  for (const item of items) {
+    if (swapped.has(item.id) || (item.kind === 'extra' && item.auto && swapped.has(item.id.replace(/^ppex:/, '')))) item.swappedOut = true;
   }
   // In day order (the month's own lines, with no day, last)
   return items.map((item, n) => [item, n])
@@ -235,7 +241,17 @@ function premiumLevels(parts) {
 export function daysWorked(month, items) {
   const days = new Set();
   const used = trip => !trip.reserve || Object.values(trip.block || {}).some(([fly, ride]) => fly + ride > 0);
+  const add = (from, count) => {
+    for (let n = 0, d = new Date(`${from}T12:00Z`); n < count; n++, d.setUTCDate(d.getUTCDate() + 1)) {
+      const day = d.toISOString().slice(0, 10);
+      if (day.startsWith(month)) days.add(day);
+    }
+  };
   for (const item of items) {
+    if (item.kind === 'whatif' && item.date) {
+      add(item.date, Math.max(1, Math.round(item.days || 1)));
+      continue;
+    }
     const trip = item.trip;
     if (!trip || trip.allday || item.orphan || !['trip', 'carry'].includes(item.kind) || !used(trip)) continue;
     const from = item.kind === 'carry' ? `${month}-01` : trip.start;
