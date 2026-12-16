@@ -646,7 +646,11 @@ function workStatsBox() {
       stat(num(w.perMonth.nights, 1), 'Nights away / month'),
       stat(hhmm(w.perMonth.tafh), 'Time away / month')),
     h('p', { class: 'sub', text: `${dayName(w.start)}, ${w.start.slice(0, 4)} – today, from your calendar. Days worked: trips (layover days too), `
-      + 'sim and ground school, not TRP or reserve sitting. A night away: on a trip at 3 AM. Time away: door to door.' }));
+      + 'sim and ground school, not TRP or reserve sitting. A night away: on a trip at 3 AM. Time away: door to door, '
+      + 'with the deviations and times home you mark on the schedule.' }),
+    w.start < '2026-12-01' ? h('p', { class: 'sub pay-warn-soft', text: 'Before December 2026, trips count as scheduled: deviations home '
+      + 'weren\'t marked then, so nights and time away may run a little high (about 3 nights in 2026, by your estimate). '
+      + 'From December on they follow your marks.' }) : null);
 }
 
 function historyForm(m) {
