@@ -450,7 +450,7 @@ function bracket(rows, x) {
 }
 
 export const TAX_DEFAULTS = { step2: false, step3: 0, step4a: 0, step4b: 0, step4c: 0, mn_allowances: 0,
-                              pretax: 600, after_tax: 0, k401: [{ from: '2027-01', pct: 30 }] };
+                              pretax: 600, after_tax: 0, dues_pct: 0, k401: [{ from: '2027-01', pct: 30 }] };
 
 // One check: what comes out of it and its net (per diem not included)
 export function checkTaxes(gross, paidOn, ytd, tax) {
@@ -471,7 +471,8 @@ export function checkTaxes(gross, paidOn, ytd, tax) {
   const medicare = 0.0145 * fica + 0.009 * over;
   const mnAnnual = Math.max(0, wages * PERIODS - (t.mn_allowances || 0) * T.mnAllowance);
   const mn = bracket(T.mn, mnAnnual) / PERIODS;
-  const afterTax = gross > 0 ? t.after_tax || 0 : 0;
+  // After taxes: union dues (ALPA: a % of gross) and anything else a check
+  const afterTax = gross > 0 ? (t.after_tax || 0) + gross * (t.dues_pct || 0) / 100 : 0;
   const net = gross - k401 - pretax - fed - ss - medicare - mn - afterTax;
   return { year, gross, k401, pretax, fed, ss, medicare, mn, afterTax, net, approximate: Boolean(T.approximate) };
 }
