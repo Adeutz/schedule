@@ -228,7 +228,8 @@ function cellFor(date, today) {
     track.append(bar);
   }
   el.append(track);
-  const words = cell.text || (cell.not_out ? 'not out yet' : '');
+  const code = allDayCodes()[date];
+  const words = [cell.text, code].filter(Boolean).join(' · ') || (cell.not_out ? 'not out yet' : '');
   if (words) {
     el.append(element('span', words));
     el.lastChild.className = 't';
@@ -240,6 +241,23 @@ function cellFor(date, today) {
     $('day').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
   return el;
+}
+
+// AIMS's all-day codes by day (TRP, VCN, SICK…), from pay.json: shown on the
+// Month calendar (a TRP day is a day off, paid)
+let codesFor = null;
+let codes = {};
+function allDayCodes() {
+  if (codesFor === payData) return codes;
+  codesFor = payData;
+  codes = {};
+  for (const trips of Object.values((payData && payData.trips) || {})) {
+    for (const t of trips) {
+      if (!t.allday) continue;
+      for (let d = new Date(`${t.start}T12:00`); isoDate(d) <= t.end; d.setDate(d.getDate() + 1)) codes[isoDate(d)] = t.trip;
+    }
+  }
+  return codes;
 }
 
 function showView(which) {
