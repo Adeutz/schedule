@@ -9,7 +9,7 @@
 import { fromBase64, open, seal } from './crypto.js';
 import { readFile, update } from './github.js';
 import {
-  PREMIUMS, ESTIMATE, parseHours, hhmm, money, nextMonth, monthItems, monthPay, yearRows, yearTotals,
+  PREMIUMS, ESTIMATE, parseHours, withColon, hhmm, money, nextMonth, monthItems, monthPay, yearRows, yearTotals,
   goalPlan, rateFor, thresholdFor,
 } from './pay.js';
 
@@ -366,6 +366,17 @@ function field(label, name, value, hint, mode = 'decimal') {
     h('input', { name, value: value ?? '', placeholder: hint || '', inputmode: mode, autocomplete: 'off' }));
 }
 
+// An hours field. In H:MM (the default) the number pad, the colon put in as
+// he types (2305 -> 23:05; Alex's choice, Dec 16: no converting to decimals);
+// in decimals, the decimal pad
+function hoursField(label, name, value) {
+  const dec = decimal();
+  const input = h('input', { name, value: value ?? '', placeholder: dec ? '23.08' : '23:05',
+                             inputmode: dec ? 'decimal' : 'numeric', autocomplete: 'off' });
+  if (!dec) input.addEventListener('input', () => { input.value = withColon(input.value); });
+  return h('label', { class: 'pay-field' }, h('span', { text: label }), input);
+}
+
 function premiumPicker(value) {
   const box = h('div', { class: 'pay-field' }, h('span', { text: 'Premium' }));
   const chips = h('div', { class: 'chips' });
@@ -398,7 +409,9 @@ function form(what) {
   const read = name => f.elements[name] ? f.elements[name].value.trim() : '';
   const hours = (name, label, required) => {
     const v = parseHours(read(name));
-    if (Number.isNaN(v) || (required && v == null)) throw new Error(`${label}: a number of hours, like 23.08 or 23:05`);
+    if (Number.isNaN(v) || (required && v == null)) {
+      throw new Error(`${label}: hours like ${decimal() ? '23.08' : '23:05 (minutes 00–59)'}`);
+    }
     return v;
   };
   const amount = (name, label) => {
@@ -410,7 +423,7 @@ function form(what) {
 
   if (what.key === 'threshold') {
     const t = thresholdFor(entries, month);
-    f.append(field(`PPE threshold for ${monthName(month)}`, 'threshold', t.from ? '' : t.value, num(t.value)), errors, buttons());
+    f.append(hoursField(`PPE threshold for ${monthName(month)}`, 'threshold', t.from || t.value == null ? '' : hrs(t.value)), errors, buttons());
     f.onsubmit = e => {
       e.preventDefault();
       try {
@@ -442,9 +455,8 @@ function form(what) {
   }
   const trip = item.trip || {};
   const est = isTrip && !item.entered ? item.est : null;
-  f.append(field(isTrip ? `${trip.trip || item.label} credit (hours, whole trip)` : 'Credit (hours)', 'credit',
-                 isTrip ? (e.credit != null ? hrs(e.credit) : est ? hrs(est.credit) : '') : item.entered ? hrs(item.credit) : '',
-                 '23:05 or 23.08'));
+  f.append(hoursField(isTrip ? `${trip.trip || item.label} credit (whole trip)` : 'Credit', 'credit',
+                      isTrip ? (e.credit != null ? hrs(e.credit) : est ? hrs(est.credit) : '') : item.entered ? hrs(item.credit) : ''));
   if (est) {
     f.append(h('p', { class: 'sub', text: est.block == null ? `Estimated: ${hrs(est.credit)} (${est.how}). Save to keep it, or type the real credit.`
       : `Estimated: ${hrs(est.credit)}, the most of block time ${hrs(est.block)}, ${hrs(est.minimum)} at the daily minimum, `
@@ -582,7 +594,7 @@ function historyForm(m) {
   const now = (entries.history || {})[m] || {};
   const f = h('form', { class: 'pay-form', autocomplete: 'off' },
     h('p', {}, h('b', { text: `${monthName(m)} (from your spreadsheet)` })),
-    field('Credit (straight hours)', 'credit', now.credit != null ? hrs(now.credit) : '', ''),
+    hoursField('Credit (straight time)', 'credit', now.credit != null ? hrs(now.credit) : ''),
     field('Gross pay ($)', 'pay', now.pay ?? '', 'credit × rate if blank'),
     field('Days off', 'days_off', now.days_off ?? '', ''),
     field('Nights away', 'nights', now.nights ?? '', ''),
@@ -685,9 +697,9 @@ function settingsSection() {
     field('Bonus check on pay above ($)', 'bonus_over', s.bonus_over),
     field('Trapped premium paid at (%)', 'trapped_rate', s.trapped_rate),
     h('p', { class: 'sub', text: 'Credit estimates (until you type the real credit):' }),
-    field('Minimum a day (hours)', 'min_day', hrs(s.min_day ?? ESTIMATE.min_day)),
+    hoursField('Minimum a day', 'min_day', hrs(s.min_day ?? ESTIMATE.min_day)),
     field('Time away from base divided by', 'tafb_divisor', s.tafb_divisor ?? ESTIMATE.tafb_divisor),
-    field('A reserve day pays (hours)', 'reserve_day', hrs(s.reserve_day ?? ESTIMATE.reserve_day)),
+    hoursField('A reserve day pays', 'reserve_day', hrs(s.reserve_day ?? ESTIMATE.reserve_day)),
     field('Deadheads count at (%)', 'deadhead_pct', s.deadhead_pct ?? ESTIMATE.deadhead_pct),
     field('First month worked out here (YYYY-MM)', 'track_from', s.track_from, '', 'text'));
   const errors = h('p', { class: 'wrong', hidden: true });
