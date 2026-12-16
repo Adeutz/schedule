@@ -17,13 +17,24 @@ export const PREMIUMS = [150, 200, 250, 300];
 
 const round2 = n => Math.round(n * 100) / 100;
 
-// '23:05' or '23.08' -> hours; '' -> null; anything else -> NaN
+// '23:05' or '23.08' (or '18': whole hours) -> hours; '' -> null; anything
+// else, minutes of 60 or more included, -> NaN
 export function parseHours(text) {
   const t = String(text ?? '').trim();
   if (!t) return null;
-  const clock = t.match(/^(\d{1,3}):(\d{1,2})$/);
-  if (clock) return Number(clock[1]) + Number(clock[2]) / 60;
+  const clock = t.match(/^(\d{1,3}):(\d{2})$/);
+  if (clock) return Number(clock[2]) < 60 ? Number(clock[1]) + Number(clock[2]) / 60 : NaN;
   return /^\d*\.?\d+$/.test(t) ? Number(t) : NaN;
+}
+
+// What an hours field shows as he types on the number pad (it has no colon):
+// the last two digits are minutes — '2305' -> '23:05', '530' -> '5:30';
+// one or two digits stay as typed (whole hours). Text with a dot (pasted
+// decimals) is left alone.
+export function withColon(text) {
+  if (String(text).includes('.')) return text;
+  const digits = String(text).replace(/\D/g, '').slice(0, 5);
+  return digits.length <= 2 ? digits : `${digits.slice(0, -2)}:${digits.slice(-2)}`;
 }
 
 // 23.0833 -> '23:05'
