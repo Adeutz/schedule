@@ -204,7 +204,7 @@
   .pay-head h2 { flex: 1; margin: 0; }
   .pay-units { margin: 0; flex: none; }
   .pay-units button { padding: 5px 9px; font-size: 13px; }
-  .pay-row.est .pay-fig { font-style: italic; }
+  .pay-row.est .pay-fig small { font-style: italic; }
   .pay .stats { margin-top: 10px; }
   .pay .stats + .stats { margin-top: 6px; }
   .pay h2 { margin-top: 26px; }
@@ -216,14 +216,20 @@
   .paylist li { margin: 0; border-top: 1px solid var(--line); }
   .paylist li:last-child { border-bottom: 1px solid var(--line); }
   .pay-row {
-    display: flex; gap: 10px; align-items: baseline; width: 100%; padding: 10px 2px; border: 0;
+    display: flex; gap: 10px; align-items: flex-start; width: 100%; padding: 10px 2px; border: 0;
     background: none; color: var(--ink); font: inherit; text-align: left;
   }
   .pay-row.whatif { font-style: italic; }
   .pay-left { flex: 1; min-width: 0; }
   .pay-left small { display: block; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
   .pay-what { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
-  .pay-fig { flex: none; max-width: 48%; text-align: right; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .pay-fig {
+    flex: none; max-width: 52%; display: flex; flex-direction: column; align-items: flex-end; text-align: right;
+    font-size: 14px; font-variant-numeric: tabular-nums;
+  }
+  .pay-fig .fig-h { font-size: 19px; line-height: 1.15; color: var(--ink); font-weight: 700; }
+  .pay-fig small { font-size: 12.5px; color: var(--muted); margin-top: 1px; }
+  .pay-row.est .fig-h { color: var(--muted); font-weight: 600; }
   .pay-fig.todo { color: var(--accent); }
   .pay-fig.muted { color: var(--muted); }
   .tag {
