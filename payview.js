@@ -314,6 +314,7 @@ function summary(p) {
     h('p', { class: 'sub', text: 'The big check has the per diem in its net (it isn\'t taxed).' }));
   const rest = h('div', { class: 'pay-sum' },
     row('Per diem (not taxed)', money(p.perDiem)),
+    row('Days worked (not TRP or unused reserve)', String(p.daysWorked)),
     row(`Take-home at ${Math.round(((entries.settings || {}).take_home ?? 0.58) * 100)}% + per diem`, money(p.takeHome), 'total'),
     row('After monthly expenses', money(p.afterExpenses)),
     row('Yearly pace', money(p.yearPace)),
@@ -346,17 +347,21 @@ function itemRow(item, p, pw, where) {
     sub = `${num(item.days)} days`;
   }
   const earned = (item.kind === 'whatif' ? (pw || {}).itemPay || {} : p.itemPay)[item.id];
-  const figures = item.entered || item.estimated
-    ? [`${item.entered ? '' : '~'}${hrs(item.credit)} cr${item.entered ? '' : ' est.'}`, item.premium ? `${item.premium}%` : null,
-       item.perDiem ? `${money(item.perDiem)} pd` : null, earned != null ? `pays ${money(earned)}` : null].filter(Boolean).join(' · ')
-    : canEdit() ? 'Enter credit' : 'No credit yet';
+  // The credit big at the right edge, where it's quick to check against his
+  // pay app (Alex, Dec 16); premium, per diem and what it pays under it
+  const has = item.entered || item.estimated;
+  const details = has ? [item.entered ? null : 'est.', item.premium ? `${item.premium}%` : null,
+    item.perDiem ? `${money(item.perDiem)} pd` : null, earned != null ? `pays ${money(earned)}` : null].filter(Boolean).join(' · ') : '';
+  const figure = has
+    ? [h('b', { class: 'fig-h', text: `${item.entered ? '' : '~'}${hrs(item.credit)}` }), details ? h('small', { text: details }) : null]
+    : [h('span', { text: canEdit() ? 'Enter credit' : 'No credit yet' })];
   const editable = canEdit() && !item.auto;
   const row = h(editable ? 'button' : 'div', {
     class: `pay-row${item.entered ? '' : item.estimated ? ' est' : ' empty'}${item.kind === 'whatif' ? ' whatif' : ''}`,
     type: editable ? 'button' : null,
     onclick: editable ? () => edit(item, where) : null },
   h('span', { class: 'pay-left' }, title, sub ? h('small', { text: sub }) : null),
-  h('span', { class: `pay-fig${item.entered ? '' : item.estimated ? ' muted' : canEdit() ? ' todo' : ' muted'}`, text: figures }));
+  h('span', { class: `pay-fig${item.entered ? '' : item.estimated ? ' muted' : canEdit() ? ' todo' : ' muted'}` }, ...figure));
   const li = h('li', {}, row);
   if (editing && editing.key === item.id && editing.scope === where) li.append(form(editing));
   return li;
@@ -579,13 +584,13 @@ function yearSection() {
   const rows = yearRows(year, pay, entries);
   const t = yearTotals(year, rows, entries);
   const table = h('table', { class: 'pay-year' },
-    h('thead', {}, h('tr', {}, ['', 'Credit', 'Gross', 'Off', 'Nights', 'TAFH'].map(x => h('th', { text: x })))),
+    h('thead', {}, h('tr', {}, ['', 'Credit', 'Gross', 'Worked', 'Nights', 'TAFH'].map(x => h('th', { text: x })))),
     h('tbody', {}, rows.map(r => {
       const tr = h('tr', { class: `${r.tracked ? 'tracked' : ''}${r.month === month ? ' here' : ''}` },
         h('td', { text: shortMonth(r.month) }),
         h('td', { text: r.credit == null ? '' : hrs(r.credit) }),
         h('td', { text: r.pay == null ? '' : money(r.pay) }),
-        h('td', { text: r.daysOff ?? (r.daysWorked != null ? `${r.daysWorked}w` : '') }),
+        h('td', { text: r.daysWorked == null ? '' : `${r.workedRough ? '~' : ''}${r.daysWorked}` }),
         h('td', { text: r.nights ?? '' }),
         h('td', { text: r.tafh == null ? '' : hrs(r.tafh) }));
       if (r.tracked && goTo) tr.addEventListener('click', () => goTo(`${r.month}-01`));
@@ -593,7 +598,7 @@ function yearSection() {
       return tr;
     })),
     h('tfoot', {}, h('tr', {}, h('td', { text: 'Avg' }), h('td', { text: t.creditAvg == null ? '' : hrs(t.creditAvg) }),
-      h('td', { text: money(t.months ? t.pay / t.months : null) }), h('td', { text: num(t.daysOffAvg, 1) }),
+      h('td', { text: money(t.months ? t.pay / t.months : null) }), h('td', { text: num(t.daysWorkedAvg, 1) }),
       h('td', { text: num(t.nightsAvg, 1) }), h('td', { text: t.tafhAvg == null ? '' : hrs(t.tafhAvg) }))));
   const box = h('section', { class: 'pay-yearbox' },
     h('div', { class: 'cal-head' },
@@ -609,12 +614,13 @@ function yearSection() {
       stat(money(t.bonus), 'Bonus check (est.)')),
     h('div', { class: 'stats' },
       stat(hrs(t.credit), 'Credit'),
-      stat(String(t.daysOff || '–'), 'Days off'),
+      stat(t.daysWorked ? `${t.workedRough ? '~' : ''}${t.daysWorked}` : '–', 'Days worked'),
       stat(String(t.nights || '–'), 'Nights away'),
       stat(t.tafh == null ? '–' : hrs(t.tafh), 'Time away')),
     h('div', { class: 'pay-scroll' }, table),
-    h('p', { class: 'sub', text: canEdit() ? 'Tap a month to open it (earlier months, from your spreadsheet: to correct them).'
-                                            : 'Tap a month to open it.' }));
+    h('p', { class: 'sub', text: (canEdit() ? 'Tap a month to open it (earlier months, from your spreadsheet: to correct them).'
+                                            : 'Tap a month to open it.')
+      + (t.workedRough ? ' ~ days worked: the month less its days off, from your spreadsheet.' : '') }));
   if (editing && String(editing.key).startsWith('history:') && Number(editing.month.slice(0, 4)) === year) {
     box.append(historyForm(editing.month));
   }
