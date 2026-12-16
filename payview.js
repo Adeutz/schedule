@@ -9,7 +9,7 @@
 import { fromBase64, open, seal } from './crypto.js';
 import { readFile, update } from './github.js';
 import {
-  PREMIUMS, ESTIMATE, parseHours, withColon, hhmm, money, nextMonth, monthItems, monthPay, yearRows, yearTotals,
+  PREMIUMS, ESTIMATE, parseHours, withColon, hhmm, money, nextMonth, prevMonth, monthItems, monthPay, yearRows, yearTotals,
   goalPlan, rateFor, thresholdFor,
 } from './pay.js';
 
@@ -254,7 +254,7 @@ function monthSection() {
   if (p.missing) box.append(h('p', { class: 'sub pay-warn', text: `${p.missing} still need${p.missing > 1 ? '' : 's'} credit (TRP and the like can't be estimated).` }));
   if (p.estimates) box.append(h('p', { class: 'sub', text: `${p.estimates} trip${p.estimates > 1 ? 's are' : ' is'} estimated from the calendar (est.)`
     + (canEdit() ? '; tap one to enter its real credit.' : '.') }));
-  box.append(ppeLine(p), checksLine(p));
+  box.append(summary(p));
   box.append(h('ul', { class: 'paylist' }, items.map(i => itemRow(i, p, pw, 'list'))));
   if (editing && editing.scope === 'list' && editing.key === 'new') box.append(form(editing));
   if (canEdit()) {
@@ -265,31 +265,44 @@ function monthSection() {
   return box;
 }
 
-function ppeLine(p) {
+// The month's pay as his pay report sets it out: the threshold, premium
+// eligible, total credit, the premium at each level, the total in straight
+// time and its gross; the two checks; per diem; take-home
+function summary(p) {
   const t = p.ppe;
-  const words = t.threshold == null
-    ? 'PPE threshold not set'
-    : `PPE threshold ${num(t.threshold)}${t.thresholdFrom ? ` (from ${shortMonth(t.thresholdFrom)})` : ''}`;
-  const detail = t.premiumCredit
-    ? ` · premium paid on ${hrs(t.payable)} of ${hrs(t.premiumCredit)}`
-      + (t.trapped ? ` (${hrs(t.trapped)} trapped)` : '') + ` · +${hrs(t.extra)} premium`
-    : ' · no premium trips';
-  const line = h('p', { class: 'sub pay-line' }, words + detail);
+  const row = (label, value, cls) => h('div', { class: `sum-row${cls ? ` ${cls}` : ''}` },
+    h('span', {}, ...[].concat(label)), h('span', { class: 'sum-v', text: value }));
+  const threshold = [t.threshold == null ? 'Threshold (not set)' : `Threshold${t.thresholdFrom ? ` (from ${shortMonth(t.thresholdFrom)})` : ''}`];
   if (canEdit()) {
-    line.append(' ', h('button', { class: 'link', type: 'button', onclick: () => openForm({ key: 'threshold', scope: 'list' }) },
+    threshold.push(' ', h('button', { class: 'link', type: 'button', onclick: () => openForm({ key: 'threshold', scope: 'list' }) },
       t.threshold == null || t.thresholdFrom ? 'Set it' : 'Change'));
   }
-  const out = h('div', {}, line);
-  if (editing && editing.key === 'threshold') out.append(form(editing));
-  return out;
-}
-
-function checksLine(p) {
-  const after = nextMonth(month);
-  return h('p', { class: 'sub pay-line' },
-    `Paychecks: ${shortMonth(month)} 22 ${money(p.checks.advance.net)} · ${shortMonth(after)} 7 ${money(p.checks.rest.net)}`
-    + ` (est.) · $${num(p.rate)}/hr · ${money(p.yearPace)}/yr pace · ${money(p.afterExpenses)} after expenses`
-    + (p.perDay == null ? '' : ` · ${hrs(p.perDay)} credit per day flown`));
+  const extras = p.extras ? [row('Extra pay (HSM/SORT, carryover…)', `+${hrs(p.extras)}`)] : [];
+  const box = h('div', { class: 'pay-sum' },
+    h('p', { class: 'sum-title', text: 'Pay summary' }),
+    row(threshold, t.threshold == null ? '–' : hrs(t.threshold)),
+    row('PP eligible', hrs(t.premiumCredit)),
+    row('Total credit', hrs(p.credit)),
+    ...t.levels.map(l => row(`${hrs(l.hours)} ${l.trapped ? 'trapped, paid at' : 'premium at'} ${l.premium}%`, `+${hrs(l.extra)}`)),
+    ...extras,
+    row('Total pay in straight time', hrs(p.straight), 'total'),
+    row(`× $${num(p.rate)}/hr`, money(p.gross), 'gross'));
+  if (editing && editing.key === 'threshold') box.append(form(editing));
+  const checks = h('div', { class: 'pay-sum' },
+    h('div', { class: 'sum-row sum-head' }, h('span', {}), h('span', { class: 'sum-v', text: 'Gross' }),
+      h('span', { class: 'sum-v', text: `Net at ${Math.round(((entries.settings || {}).take_home ?? 0.58) * 100)}%` })),
+    h('div', { class: 'sum-row three' }, h('span', { text: `Small check · ${hrs(p.checks.small.hours)}` }),
+      h('span', { class: 'sum-v', text: money(p.checks.small.gross) }), h('span', { class: 'sum-v', text: money(p.checks.small.net) })),
+    h('div', { class: 'sum-row three' }, h('span', { text: `Big check · ${hrs(p.checks.big.hours)}` }),
+      h('span', { class: 'sum-v', text: money(p.checks.big.gross) }), h('span', { class: 'sum-v', text: money(p.checks.big.net) })),
+    h('p', { class: 'sub', text: 'The big check has the per diem in its net (it isn\'t taxed).' }));
+  const rest = h('div', { class: 'pay-sum' },
+    row('Per diem (not taxed)', money(p.perDiem)),
+    row(`Take-home at ${Math.round(((entries.settings || {}).take_home ?? 0.58) * 100)}% + per diem`, money(p.takeHome), 'total'),
+    row('After monthly expenses', money(p.afterExpenses)),
+    row('Yearly pace', money(p.yearPace)),
+    p.perDay == null ? null : row('Credit per day flown', hrs(p.perDay)));
+  return h('div', {}, box, checks, rest);
 }
 
 function itemRow(item, p, pw, where) {
@@ -654,18 +667,36 @@ function goalSection() {
   return box;
 }
 
+// Sick calls (Alex, Dec 16): what counts is the rolling 12 months, so those
+// show; the whole history (from 2022) opens below them
 function sickSection() {
-  const all = entries.sick || [];
-  const mine = all.map((s, i) => ({ ...s, i })).filter(s => s.month.startsWith(String(year)));
-  const box = h('section', {}, h('h2', { text: `Sick calls in ${year}: ${mine.reduce((n, s) => n + (s.times || 1), 0)}` }));
-  box.append(h('ul', { class: 'pay-sick' }, mine.map(s => h('li', {},
-    `${shortMonth(s.month)}${s.times > 1 ? ` (×${s.times})` : ''}${s.note ? ` — ${s.note}` : ''}`,
+  const all = (entries.sick || []).map((x, i) => ({ ...x, i })).sort((a, b) => b.month.localeCompare(a.month));
+  const now = thisMonth();
+  let from = now;
+  for (let n = 0; n < 11; n++) from = prevMonth(from);
+  const recent = all.filter(x => x.month >= from && x.month <= now);
+  const count = list => list.reduce((n, x) => n + (x.times || 1), 0);
+  const line = x => h('li', {},
+    `${monthName(x.month, 'short')}${x.times > 1 ? ` (×${x.times})` : ''}${x.note ? ` — ${x.note}` : ''}`,
     canEdit() ? h('button', { class: 'link', type: 'button', 'aria-label': 'Delete',
-      onclick: () => save(x => { x.sick = (x.sick || []).filter((_, j) => j !== s.i); }, 'Deleted') }, ' ×') : null))));
+      onclick: () => save(e => { e.sick = (e.sick || []).filter((_, j) => j !== x.i); }, 'Deleted') }, ' ×') : null);
+  const box = h('section', {},
+    h('h2', { text: `Sick calls: ${count(recent)} in the last 12 months` }),
+    recent.length ? h('ul', { class: 'pay-sick' }, recent.map(line))
+                  : h('p', { class: 'sub', text: `None since ${monthName(from, 'short')}.` }));
+  if (all.length > recent.length) {
+    const years = [...new Set(all.map(x => x.month.slice(0, 4)))];
+    box.append(h('details', { class: 'pay-history' },
+      h('summary', { text: `All sick calls (${count(all)} since ${all[all.length - 1].month.slice(0, 4)})` }),
+      ...years.map(y => {
+        const mine = all.filter(x => x.month.startsWith(y));
+        return h('div', {}, h('p', { class: 'sick-year' }, h('b', { text: `${y}: ${count(mine)}` })), h('ul', { class: 'pay-sick' }, mine.map(line)));
+      })));
+  }
   if (canEdit()) {
     if (editing && editing.key === 'sick') {
       const f = h('form', { class: 'pay-form', autocomplete: 'off' },
-        h('label', { class: 'pay-field' }, h('span', { text: 'Month' }), h('input', { name: 'month', type: 'month', value: thisMonth() })),
+        h('label', { class: 'pay-field' }, h('span', { text: 'Month' }), h('input', { name: 'month', type: 'month', value: now })),
         field('Note', 'note', '', 'why (optional)', 'text'),
         h('div', { class: 'row' }, h('button', { class: 'go', type: 'submit' }, 'Add'),
           h('button', { class: 'chip', type: 'button', onclick: () => { editing = null; draw(); } }, 'Cancel')));
@@ -689,8 +720,7 @@ function settingsSection() {
   const f = h('form', { class: 'pay-form', autocomplete: 'off' },
     h('p', { class: 'sub', text: `Pay rate now: $${num(rateFor(s, month))}/hr. Rates (the month each starts: rate), one a line:` }),
     h('textarea', { name: 'rates', rows: 3 }, (s.rates || []).map(r => `${r.from}: ${r.rate}`).join('\n')),
-    field('Take-home, of gross (%)', 'take_home', pct(s.take_home)),
-    field('Each paycheck\'s take-home (%)', 'check_take_home', pct(s.check_take_home)),
+    field('Take-home, of gross (%) — the quick estimate', 'take_home', pct(s.take_home ?? 0.58)),
     field('Hours in the 22nd\'s check', 'advance_hours', s.advance_hours),
     field('Monthly expenses ($)', 'expenses', s.expenses),
     field('Retirement on top (%)', 'retirement', pct(s.retirement)),
@@ -724,7 +754,7 @@ function settingsSection() {
       };
       const tf = f.elements.track_from.value.trim();
       if (!/^\d{4}-\d{2}$/.test(tf)) throw new Error('First month: like 2026-12');
-      const next = { ...s, rates, take_home: n('take_home') / 100, check_take_home: n('check_take_home') / 100,
+      const next = { ...s, rates, take_home: n('take_home') / 100,
                      advance_hours: n('advance_hours'), expenses: n('expenses'), retirement: n('retirement') / 100,
                      bonus_over: n('bonus_over'), trapped_rate: n('trapped_rate'), track_from: tf,
                      min_day: hoursOf('min_day'), tafb_divisor: n('tafb_divisor'), reserve_day: hoursOf('reserve_day'),
