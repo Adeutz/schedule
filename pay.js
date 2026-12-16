@@ -194,6 +194,30 @@ function tripItem(trip, e, month, orphan, settings) {
            entered: typed, estimated: Boolean(est), est, orphan, entryMonth: month, entryId: trip.id, e };
 }
 
+// The premium by level, as his pay report lists it: [{premium: 250, hours:
+// 31.92, extra: 47.88}, …, {trapped: true, premium: 150, …}] — each level's
+// paid hours and what they add, then what was trapped below the threshold
+function premiumLevels(parts) {
+  const paid = new Map();
+  const trapped = new Map();
+  for (const part of parts) {
+    if (part.paid) {
+      const level = paid.get(part.premium) || { premium: part.premium, hours: 0, extra: 0 };
+      level.hours += part.paid;
+      level.extra += part.paid * (part.premium - 100) / 100;
+      paid.set(part.premium, level);
+    }
+    if (part.trapped) {
+      const level = trapped.get(part.trappedAt) || { premium: part.trappedAt, hours: 0, extra: 0, trapped: true };
+      level.hours += part.trapped;
+      level.extra += part.trapped * (part.trappedAt - 100) / 100;
+      trapped.set(part.trappedAt, level);
+    }
+  }
+  const order = (a, b) => a.premium - b.premium;
+  return [...[...paid.values()].sort(order), ...[...trapped.values()].sort(order)];
+}
+
 // The month's pay, from its items (monthItems) and the settings
 export function monthPay(month, items, entries) {
   const settings = entries.settings || {};
@@ -230,9 +254,10 @@ export function monthPay(month, items, entries) {
   const rate = rateFor(settings, month);
   const gross = straight * rate;
   const perDiem = round2(counted.reduce((s, i) => s + (i.perDiem || 0), 0));
-  const takeHome = gross * (settings.take_home ?? 0.57) + perDiem;
+  // His blunt estimate (Dec 16): take_home (58%) of gross, the per diem on top (not taxed)
+  const blunt = settings.take_home ?? 0.58;
+  const takeHome = gross * blunt + perDiem;
   const advanceHours = Math.min(straight, settings.advance_hours ?? 37.5);
-  const checkRate = settings.check_take_home ?? 0.62;
   const flown = counted.filter(i => ['trip', 'carry', 'whatif'].includes(i.kind) && !(i.trip && i.trip.allday));
   const days = flown.reduce((s, i) => s + (i.days || 0), 0);
   const tripCredit = flown.reduce((s, i) => s + i.credit, 0);
@@ -241,10 +266,14 @@ export function monthPay(month, items, entries) {
     afterExpenses: takeHome - (settings.expenses ?? 0),
     yearPace: gross * 12,
     ppe: { threshold: threshold.value, thresholdFrom: threshold.from, premiumCredit, payable,
-           trapped: round2(premiumCredit - payable), extra, parts },
+           trapped: round2(premiumCredit - payable), extra, parts, levels: premiumLevels(parts) },
+    // Two checks for a month's flying (Alex, Dec 16): the small one, always
+    // advance_hours (37:30); the big one, everything else — the rest of the
+    // credit, all premium and extra pay — plus the per diem (not taxed)
     checks: {
-      advance: { gross: advanceHours * rate, net: advanceHours * rate * checkRate },
-      rest: { gross: (straight - advanceHours) * rate, net: (straight - advanceHours) * rate * checkRate + perDiem },
+      small: { hours: advanceHours, gross: advanceHours * rate, net: advanceHours * rate * blunt },
+      big: { hours: straight - advanceHours, gross: (straight - advanceHours) * rate,
+             net: (straight - advanceHours) * rate * blunt + perDiem },
     },
     perDay: days ? tripCredit / days : null,
     missing: items.filter(i => (i.kind === 'trip' || i.kind === 'carry') && !i.entered && !i.estimated && !i.orphan).length,
