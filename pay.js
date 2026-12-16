@@ -69,59 +69,124 @@ export function thresholdFor(entries, month) {
   return { value: entries.months[from].threshold, from };
 }
 
-// Everything the month pays for, in the order shown: its trips (pay.json),
-// what the trip before it carried in, its lines, and (his phone) what-ifs.
-// Each: {id, kind: 'trip'|'carry'|'line'|'whatif', label, credit (this
-// month's part), premium, perDiem, days, entered, orphan, line}
+// A trip's credit, estimated from the calendar until Alex types the real
+// one (his rules, Dec 16): the most of its block time (block out to block
+// in, each leg; deadheads at deadhead_pct), a minimum of min_day each day of
+// it (a day with no flying still pays min_day), and its time away from base
+// (report to release) divided by tafb_divisor. A reserve day pays
+// reserve_day. All-day codes (TRP…) can't be estimated.
+export const ESTIMATE = { min_day: 5, tafb_divisor: 3.5, reserve_day: 3.89, deadhead_pct: 100 };
+
+function datesOf(start, end) {
+  const out = [];
+  for (let d = new Date(`${start}T12:00Z`); d <= new Date(`${end || start}T12:00Z`); d.setUTCDate(d.getUTCDate() + 1)) {
+    out.push(d.toISOString().slice(0, 10));
+  }
+  return out;
+}
+
+export function estimate(trip, settings = {}) {
+  if (!trip || trip.allday) return null;
+  const s = { ...ESTIMATE };
+  for (const k of Object.keys(ESTIMATE)) if (settings[k] != null) s[k] = settings[k];
+  if (trip.reserve) {
+    return { credit: s.reserve_day * (trip.days || 1), how: `reserve, ${hhmm(s.reserve_day)} a day` };
+  }
+  if (!trip.block) return null;
+  const day = d => { const [fly, ride] = trip.block[d] || [0, 0]; return fly + ride * s.deadhead_pct / 100; };
+  const dates = datesOf(trip.start, trip.end);
+  const block = dates.reduce((sum, d) => sum + day(d), 0);
+  const minimum = dates.reduce((sum, d) => sum + Math.max(day(d), s.min_day), 0);
+  const tafb = trip.tafb ? trip.tafb / s.tafb_divisor : 0;
+  const ways = [['block time', block], [`${hhmm(s.min_day)} a day minimum`, minimum], [`time away ÷ ${s.tafb_divisor}`, tafb]];
+  const [how, credit] = ways.reduce((best, way) => way[1] > best[1] + 1e-9 ? way : best);
+  return { credit: Math.round(credit * 10000) / 10000, how, block, minimum, tafb };
+}
+
+// A trip into the next month is paid by its days (Alex's rule, Dec 16): its
+// days in the month it starts there, the rest the month after, at straight
+// time. A premium trip's whole premium is paid in the month it starts — the
+// carried days' part as "PPE carryover", straight-time hours outside the
+// threshold (his sheet's PPEXOVER).
+const shareHere = (trip, whole) =>
+  trip && trip.crosses && trip.days ? whole * (trip.days_here ?? trip.days) / trip.days : whole;
+
+// Everything the month pays for, each on the day it starts (date; null for
+// lines that belong to the month as a whole): its trips and all-day codes
+// (pay.json), the PPE carryover of those running into next month, the days
+// last month's trips ran into this one, its lines, and (his phone) what-ifs.
+// Each: {id, kind: 'trip'|'carry'|'line'|'extra'|'whatif', label, date,
+// credit (this month's part), premium, perDiem, days, entered, orphan,
+// entryMonth / entryId (where its entry is kept), line, auto}
 export function monthItems(month, pay, entries, whatIfs = []) {
-  const entry = (entries.months || {})[month] || {};
+  const months = entries.months || {};
+  const entry = months[month] || {};
   const saved = entry.trips || {};
   const onCalendar = (pay.trips || {})[month] || [];
   const items = [];
   const seen = new Set();
+  const settings = entries.settings || {};
+  const add = (trip, e, orphan) => {
+    const item = tripItem(trip, e, month, orphan, settings);
+    items.push(item);
+    if (item.entered && !orphan && item.premium > 100 && item.carry > 0) {
+      items.push({ id: `ppex:${trip.id}`, kind: 'extra', label: `${trip.trip} PPE carryover`, date: trip.start,
+                   credit: round2(item.carry * (item.premium - 100) / 100), premium: null, perDiem: 0, days: null,
+                   entered: true, orphan: false, auto: true });
+    }
+  };
   for (const trip of onCalendar) {
     seen.add(trip.id);
-    const e = saved[trip.id];
-    items.push(tripItem(trip, e, false));
+    add(trip, saved[trip.id], false);
   }
   // Entries for trips the calendar no longer has (dropped, traded, renumbered)
   for (const [id, e] of Object.entries(saved)) {
     if (seen.has(id)) continue;
     const [trip, start] = id.split('|');
-    items.push(tripItem({ id, trip, start, end: start, days: e.days ?? null }, e, true));
+    add({ id, trip, start, end: start, days: e.days ?? null }, e, true);
   }
-  // The part of last month's trips flown this month
-  const before = ((entries.months || {})[prevMonth(month)] || {}).trips || {};
-  for (const [id, e] of Object.entries(before)) {
-    if (!e.carry) continue;
-    items.push({ id: `carry:${id}`, kind: 'carry', label: `${id.split('|')[0]} (carried in)`, credit: e.carry,
-                 premium: e.premium || null, perDiem: 0, days: null, entered: true, orphan: false });
+  // The days last month's trips ran into this one
+  const before = prevMonth(month);
+  for (const trip of (pay.trips || {})[before] || []) {
+    if (!trip.crosses || trip.end.slice(0, 7) < month) continue;
+    const e = ((months[before] || {}).trips || {})[trip.id];
+    const typed = e && e.credit != null;
+    const est = typed ? null : estimate(trip, settings);
+    const whole = typed ? e.credit : est ? est.credit : null;
+    items.push({ id: `carry:${trip.id}`, kind: 'carry', label: trip.trip, trip, date: `${month}-01`,
+                 credit: whole == null ? null : round2(whole - shareHere(trip, whole)), premium: null, perDiem: 0,
+                 days: trip.days - (trip.days_here ?? trip.days), entered: typed, estimated: Boolean(est), est,
+                 orphan: false, entryMonth: before, entryId: trip.id, e });
   }
   for (const line of entry.lines || []) {
     items.push({ id: line.id, kind: line.kind === 'extra' ? 'extra' : 'line', label: line.label || 'Line',
-                 credit: line.credit ?? 0, premium: line.premium || null, perDiem: line.per_diem || 0,
-                 days: line.days ?? null, entered: line.credit != null, orphan: false, line });
+                 date: line.date || null, credit: line.credit ?? 0, premium: line.premium || null,
+                 perDiem: line.per_diem || 0, days: line.days ?? null, entered: line.credit != null, orphan: false, line });
   }
   for (const w of whatIfs) {
-    items.push({ id: w.id, kind: 'whatif', label: w.label || 'What if', credit: w.credit ?? 0,
+    items.push({ id: w.id, kind: 'whatif', label: w.label || 'What if', date: w.date || null, credit: w.credit ?? 0,
                  premium: w.premium || null, perDiem: w.per_diem || 0, days: w.days ?? null,
                  entered: true, orphan: false, line: w });
   }
   return items;
 }
 
-function tripItem(trip, e, orphan) {
-  const credit = e && e.credit != null ? round2(e.credit - (e.carry || 0)) : null;
-  return { id: trip.id, kind: 'trip', label: trip.trip, trip, credit, whole: e ? e.credit ?? null : null,
-           carry: e ? e.carry || 0 : 0, premium: e && e.premium ? e.premium : null,
-           perDiem: e && e.per_diem ? e.per_diem : 0, days: e && e.days != null ? e.days : trip.days,
-           entered: Boolean(e && e.credit != null), orphan };
+function tripItem(trip, e, month, orphan, settings) {
+  const typed = Boolean(e && e.credit != null);
+  const est = typed || orphan ? null : estimate(trip, settings);
+  const whole = typed ? e.credit : est ? est.credit : null;
+  const here = whole == null ? null : round2(shareHere(trip, whole));
+  return { id: trip.id, kind: 'trip', label: trip.trip, trip, date: trip.start, credit: here, whole,
+           carry: whole == null ? 0 : round2(whole - here), premium: e && e.premium ? e.premium : null,
+           perDiem: e && e.per_diem ? e.per_diem : 0,
+           days: trip.crosses ? trip.days_here : e && e.days != null ? e.days : trip.days,
+           entered: typed, estimated: Boolean(est), est, orphan, entryMonth: month, entryId: trip.id, e };
 }
 
 // The month's pay, from its items (monthItems) and the settings
 export function monthPay(month, items, entries) {
   const settings = entries.settings || {};
-  const counted = items.filter(i => i.entered && !i.orphan);
+  const counted = items.filter(i => (i.entered || i.estimated) && !i.orphan);
   const credit = round2(counted.filter(i => i.kind !== 'extra').reduce((s, i) => s + i.credit, 0));
   const extras = round2(counted.filter(i => i.kind === 'extra').reduce((s, i) => s + i.credit, 0));
   const threshold = thresholdFor(entries, month);
@@ -143,6 +208,13 @@ export function monthPay(month, items, entries) {
     return { id: i.id, label: i.label, premium: i.premium, paid: round2(paid), trapped: round2(trapped), trappedAt: atTrapped };
   });
   extra = round2(extra);
+  // What each item earns, its premium included — so each day shows its pay
+  const rate0 = rateFor(settings, month);
+  const itemPay = {};
+  for (const i of counted) itemPay[i.id] = i.credit * rate0;
+  for (const part of parts) {
+    itemPay[part.id] += (part.paid * (part.premium - 100) + part.trapped * (part.trappedAt - 100)) / 100 * rate0;
+  }
   const straight = round2(credit + extra + extras);
   const rate = rateFor(settings, month);
   const gross = straight * rate;
@@ -150,10 +222,11 @@ export function monthPay(month, items, entries) {
   const takeHome = gross * (settings.take_home ?? 0.57) + perDiem;
   const advanceHours = Math.min(straight, settings.advance_hours ?? 37.5);
   const checkRate = settings.check_take_home ?? 0.62;
-  const days = counted.filter(i => i.kind === 'trip' || i.kind === 'whatif').reduce((s, i) => s + (i.days || 0), 0);
-  const tripCredit = counted.filter(i => i.kind === 'trip' || i.kind === 'whatif').reduce((s, i) => s + i.credit, 0);
+  const flown = counted.filter(i => ['trip', 'carry', 'whatif'].includes(i.kind) && !(i.trip && i.trip.allday));
+  const days = flown.reduce((s, i) => s + (i.days || 0), 0);
+  const tripCredit = flown.reduce((s, i) => s + i.credit, 0);
   return {
-    month, credit, extras, straight, rate, gross, perDiem, takeHome,
+    month, credit, extras, straight, rate, gross, perDiem, takeHome, itemPay,
     afterExpenses: takeHome - (settings.expenses ?? 0),
     yearPace: gross * 12,
     ppe: { threshold: threshold.value, thresholdFrom: threshold.from, premiumCredit, payable,
@@ -163,7 +236,8 @@ export function monthPay(month, items, entries) {
       rest: { gross: (straight - advanceHours) * rate, net: (straight - advanceHours) * rate * checkRate + perDiem },
     },
     perDay: days ? tripCredit / days : null,
-    missing: items.filter(i => i.kind === 'trip' && !i.entered && !i.orphan).length,
+    missing: items.filter(i => (i.kind === 'trip' || i.kind === 'carry') && !i.entered && !i.estimated && !i.orphan).length,
+    estimates: items.filter(i => i.estimated && !i.entered && !i.orphan).length,
   };
 }
 
