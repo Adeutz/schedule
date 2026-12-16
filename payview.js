@@ -633,6 +633,7 @@ function historyForm(m) {
     h('p', {}, h('b', { text: `${monthName(m)} (from your spreadsheet)` })),
     hoursField('Credit (straight time)', 'credit', now.credit != null ? hrs(now.credit) : ''),
     field('Gross pay ($)', 'pay', now.pay ?? '', 'credit × rate if blank'),
+    field('Days worked', 'days_worked', now.days_worked ?? '', now.days_off != null ? `about ${new Date(Number(m.slice(0, 4)), Number(m.slice(5)), 0).getDate() - now.days_off}` : ''),
     field('Days off', 'days_off', now.days_off ?? '', ''),
     field('Nights away', 'nights', now.nights ?? '', ''),
     field('Per diem ($)', 'per_diem', now.per_diem ?? '', ''));
@@ -642,7 +643,7 @@ function historyForm(m) {
   f.onsubmit = e => {
     e.preventDefault();
     const row = {};
-    for (const name of ['credit', 'pay', 'days_off', 'nights', 'per_diem']) {
+    for (const name of ['credit', 'pay', 'days_worked', 'days_off', 'nights', 'per_diem']) {
       const t = f.elements[name].value.trim().replace(/[$,]/g, '');
       if (!t) continue;
       const v = name === 'credit' ? parseHours(t) : Number(t);
