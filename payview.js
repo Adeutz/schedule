@@ -667,51 +667,101 @@ function goalSection() {
   return box;
 }
 
-// Sick calls (Alex, Dec 16): what counts is the rolling 12 months, so those
-// show; the whole history (from 2022) opens below them
+// Sick calls (Alex, Dec 16): how many times he's called in sick over the
+// rolling 12 months — calls, not days or credit (a SICK day's credit counts
+// in its month's pay). They come from AIMS's SICK days (pay.json's 'sick':
+// each run of days one call); his spreadsheet's list fills in what the
+// calendar doesn't have. The note is how he got sick. Newest first; the
+// whole history opens below.
+function sickCalls() {
+  const notes = entries.sick_notes || {};
+  const manual = (entries.sick || []).map((x, i) => ({ ...x, i, month: x.date ? x.date.slice(0, 7) : x.month }));
+  const used = new Set();
+  const calls = (pay.sick || []).map(c => {
+    const m = manual.find(x => !used.has(x.i) && (x.date ? x.date === c.start : x.month === c.start.slice(0, 7)));
+    if (m) used.add(m.i);
+    return { ...c, key: c.start, month: c.start.slice(0, 7), note: notes[c.start] ?? (m ? m.note : ''), calendar: true };
+  });
+  for (const x of manual) {
+    if (used.has(x.i)) continue;
+    calls.push({ key: `manual:${x.i}`, start: x.date || null, month: x.month, days: null, times: x.times || 1,
+                 note: x.note || '', manual: x });
+  }
+  return calls.sort((a, b) => (b.start || `${b.month}-99`).localeCompare(a.start || `${a.month}-99`));
+}
+
 function sickSection() {
-  const all = (entries.sick || []).map((x, i) => ({ ...x, i })).sort((a, b) => b.month.localeCompare(a.month));
-  const now = thisMonth();
-  let from = now;
-  for (let n = 0; n < 11; n++) from = prevMonth(from);
-  const recent = all.filter(x => x.month >= from && x.month <= now);
-  const count = list => list.reduce((n, x) => n + (x.times || 1), 0);
-  const line = x => h('li', {},
-    `${monthName(x.month, 'short')}${x.times > 1 ? ` (×${x.times})` : ''}${x.note ? ` — ${x.note}` : ''}`,
-    canEdit() ? h('button', { class: 'link', type: 'button', 'aria-label': 'Delete',
-      onclick: () => save(e => { e.sick = (e.sick || []).filter((_, j) => j !== x.i); }, 'Deleted') }, ' ×') : null);
+  const calls = sickCalls();
+  const today = new Date();
+  const cutoff = new Date(today.getFullYear() - 1, today.getMonth(), today.getDate() + 1);
+  const cut = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, '0')}-${String(cutoff.getDate()).padStart(2, '0')}`;
+  const recent = calls.filter(c => c.start ? c.start >= cut : c.month >= cut.slice(0, 7));
+  const count = list => list.reduce((n, c) => n + (c.times || 1), 0);
+  const when = c => {
+    if (!c.start) return `${monthName(c.month, 'short')} (spreadsheet only)`;
+    const first = dayName(c.start);
+    const year = c.start.slice(0, 4);
+    return c.end && c.end !== c.start ? `${first} – ${dayName(c.end)}, ${year} (${c.days} days)` : `${first}, ${year}`;
+  };
+  const line = c => {
+    const li = h('li', {});
+    const text = h('span', {}, h('b', { text: when(c) }), c.times > 1 ? ` ×${c.times}` : '', c.note ? ` — ${c.note}` : '');
+    if (canEdit()) {
+      li.append(h('button', { class: 'link sick-edit', type: 'button', onclick: () => openForm({ key: `sick:${c.key}`, scope: 'list', call: c }) }, text));
+    } else {
+      li.append(text);
+    }
+    if (editing && editing.key === `sick:${c.key}`) li.append(sickForm(c));
+    return li;
+  };
   const box = h('section', {},
     h('h2', { text: `Sick calls: ${count(recent)} in the last 12 months` }),
     recent.length ? h('ul', { class: 'pay-sick' }, recent.map(line))
-                  : h('p', { class: 'sub', text: `None since ${monthName(from, 'short')}.` }));
-  if (all.length > recent.length) {
-    const years = [...new Set(all.map(x => x.month.slice(0, 4)))];
-    box.append(h('details', { class: 'pay-history' },
-      h('summary', { text: `All sick calls (${count(all)} since ${all[all.length - 1].month.slice(0, 4)})` }),
+                  : h('p', { class: 'sub', text: 'None in the last 12 months.' }));
+  const older = calls.filter(c => !recent.includes(c));
+  if (older.length) {
+    const years = [...new Set(older.map(c => c.month.slice(0, 4)))];
+    box.append(h('details', { class: 'pay-history', open: editing && String(editing.key).startsWith('sick:') && older.some(c => editing.key === `sick:${c.key}`) },
+      h('summary', { text: `Earlier sick calls (${count(older)}, back to ${older[older.length - 1].month.slice(0, 4)})` }),
       ...years.map(y => {
-        const mine = all.filter(x => x.month.startsWith(y));
+        const mine = older.filter(c => c.month.startsWith(y));
         return h('div', {}, h('p', { class: 'sick-year' }, h('b', { text: `${y}: ${count(mine)}` })), h('ul', { class: 'pay-sick' }, mine.map(line)));
       })));
   }
   if (canEdit()) {
-    if (editing && editing.key === 'sick') {
-      const f = h('form', { class: 'pay-form', autocomplete: 'off' },
-        h('label', { class: 'pay-field' }, h('span', { text: 'Month' }), h('input', { name: 'month', type: 'month', value: now })),
-        field('Note', 'note', '', 'why (optional)', 'text'),
-        h('div', { class: 'row' }, h('button', { class: 'go', type: 'submit' }, 'Add'),
-          h('button', { class: 'chip', type: 'button', onclick: () => { editing = null; draw(); } }, 'Cancel')));
-      f.onsubmit = e => {
-        e.preventDefault();
-        const m = f.elements.month.value;
-        if (!/^\d{4}-\d{2}$/.test(m)) return;
-        save(x => { x.sick = [...(x.sick || []), { month: m, times: 1, note: f.elements.note.value.trim() }]; }, 'Added');
-      };
-      box.append(f);
+    if (editing && editing.key === 'sick:new') {
+      box.append(sickForm(null));
     } else {
-      box.append(h('button', { class: 'link', type: 'button', onclick: () => openForm({ key: 'sick', scope: 'list' }) }, '+ Add a sick call'));
+      box.append(h('p', { class: 'sub', text: 'They come from your calendar\'s SICK days. Tap one to say how you got sick.' }),
+        h('button', { class: 'link', type: 'button', onclick: () => openForm({ key: 'sick:new', scope: 'list' }) }, '+ Add one the calendar doesn\'t have'));
     }
   }
   return box;
+}
+
+// A sick call's note (how he got sick); for a new one, its day too
+function sickForm(call) {
+  const f = h('form', { class: 'pay-form', autocomplete: 'off' });
+  if (!call) f.append(h('label', { class: 'pay-field' }, h('span', { text: 'Day' }), h('input', { name: 'date', type: 'date' })));
+  f.append(field('How you got sick', 'note', call ? call.note : '', 'e.g. State fair food', 'text'));
+  const del = call && call.manual ? h('button', { class: 'chip', type: 'button', onclick: () =>
+    save(x => { x.sick = (x.sick || []).filter((_, j) => j !== call.manual.i); }, 'Deleted') }, 'Delete') : null;
+  f.append(h('div', { class: 'row' }, h('button', { class: 'go', type: 'submit' }, 'Save'), del,
+    h('button', { class: 'chip', type: 'button', onclick: () => { editing = null; draw(); } }, 'Cancel')));
+  f.onsubmit = e => {
+    e.preventDefault();
+    const note = f.elements.note.value.trim();
+    if (!call) {
+      const day = f.elements.date.value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+      save(x => { x.sick = [...(x.sick || []), { date: day, month: day.slice(0, 7), times: 1, note }]; }, 'Added');
+    } else if (call.calendar) {
+      save(x => { x.sick_notes = { ...(x.sick_notes || {}), [call.start]: note }; });
+    } else {
+      save(x => { x.sick = (x.sick || []).map((y, j) => j === call.manual.i ? { ...y, note } : y); });
+    }
+  };
+  return f;
 }
 
 function settingsSection() {
