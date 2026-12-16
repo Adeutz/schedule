@@ -8,8 +8,9 @@
 //
 // Premium (his rule, Dec 16): premium is paid only on premium credit above
 // the month's PPE threshold, the highest premiums first; the rest of the
-// premium credit is "trapped" and paid at trapped_rate (150%), never more
-// than the trip's own premium. Lines of the 'extra' kind (HSM/SORT, RA/RS…)
+// premium credit is "trapped": paid at straight time only (trapped_rate
+// 100%) until more credit past the threshold releases it, an hour for each
+// hour credited. Lines of the 'extra' kind (HSM/SORT, RA/RS…)
 // are straight-time hours added after that and don't count toward the
 // threshold.
 
@@ -201,8 +202,10 @@ function tripItem(trip, e, month, orphan, settings) {
 }
 
 // The premium by level, as his pay report lists it: [{premium: 250, hours:
-// 31.92, extra: 47.88}, …, {trapped: true, premium: 150, …}] — each level's
-// paid hours and what they add, then what was trapped below the threshold
+// 31.92, extra: 47.88}, …, {trapped: true, premium: 200, hours, extra,
+// worth}] — each level's paid hours and what they add, then what's trapped
+// at each trip's premium: what it adds now (nothing, at trapped_rate 100%)
+// and what it's worth once released
 function premiumLevels(parts) {
   const paid = new Map();
   const trapped = new Map();
@@ -214,10 +217,11 @@ function premiumLevels(parts) {
       paid.set(part.premium, level);
     }
     if (part.trapped) {
-      const level = trapped.get(part.trappedAt) || { premium: part.trappedAt, hours: 0, extra: 0, trapped: true };
+      const level = trapped.get(part.premium) || { premium: part.premium, hours: 0, extra: 0, worth: 0, trapped: true };
       level.hours += part.trapped;
       level.extra += part.trapped * (part.trappedAt - 100) / 100;
-      trapped.set(part.trappedAt, level);
+      level.worth += part.trapped * (part.premium - 100) / 100;
+      trapped.set(part.premium, level);
     }
   }
   const order = (a, b) => a.premium - b.premium;
@@ -231,7 +235,7 @@ export function monthPay(month, items, entries) {
   const credit = round2(counted.filter(i => i.kind !== 'extra').reduce((s, i) => s + i.credit, 0));
   const extras = round2(counted.filter(i => i.kind === 'extra').reduce((s, i) => s + i.credit, 0));
   const threshold = thresholdFor(entries, month);
-  const trappedRate = settings.trapped_rate ?? 150;
+  const trappedRate = settings.trapped_rate ?? 100;
   // Premium credit, highest premium first
   const premium = counted.filter(i => i.kind !== 'extra' && i.premium > 100 && i.credit > 0)
     .sort((a, b) => b.premium - a.premium);
