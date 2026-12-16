@@ -331,11 +331,8 @@ export function yearRows(year, pay, entries) {
     }
     const h = (entries.history || {})[month];
     rows.push(h ? { month, tracked: false, credit: h.credit, pay: h.pay ?? (h.credit || 0) * rateFor(settings, month),
-                    perDiem: h.per_diem ?? null, daysOff: h.days_off ?? null,
-                    // His spreadsheet kept days off (2022: days worked): the rest of the month, roughly
-                    daysWorked: h.days_worked ?? (h.days_off != null ? new Date(year, m, 0).getDate() - h.days_off : null),
-                    workedRough: h.days_worked == null && h.days_off != null,
-                    nights: h.nights ?? null, tafh: null, line: h.line, note: h.note }
+                    perDiem: h.per_diem ?? null, daysOff: h.days_off ?? null, nights: h.nights ?? null, tafh: null,
+                    line: h.line, note: h.note }
                 : { month, tracked: false, credit: null, pay: null, perDiem: null, daysOff: null, nights: null, tafh: null });
   }
   return rows;
@@ -360,13 +357,36 @@ export function yearTotals(year, rows, entries) {
     pay, perDiem,
     credit: sum(withPay, 'credit'), creditAvg: avg(withPay, 'credit'),
     daysOff: sum(rows, 'daysOff'), daysOffAvg: avg(rows, 'daysOff'),
-    daysWorked: sum(rows, 'daysWorked'), daysWorkedAvg: avg(rows, 'daysWorked'),
-    workedRough: rows.some(r => r.workedRough),
+
     nights: sum(rows, 'nights'), nightsAvg: avg(rows, 'nights'),
     tafh: rows.some(r => r.tafh != null) ? sum(rows, 'tafh') : null, tafhAvg: avg(rows, 'tafh'),
     totalComp: pay * (1 + retirement) + (perDiem || 0),
     bonus: Math.max(0, pay - (settings.bonus_over ?? Infinity)) * retirement,
   };
+}
+
+// Work stats (Alex, Dec 16), year to date or the last 365 days, from each
+// past day the notifier worked out from the calendar (pay.json's 'days':
+// {date: [minutes away, night away 0/1, worked 0/1]}): days worked, and per
+// month, days worked, nights away and time away from home
+export function workStats(pay, mode, today) {
+  const end = today.toISOString().slice(0, 10);
+  const from = new Date(today);
+  if (mode === 'ytd') from.setUTCMonth(0, 1);
+  else from.setUTCDate(from.getUTCDate() - 364);
+  const start = from.toISOString().slice(0, 10);
+  let minutes = 0, nights = 0, worked = 0, counted = 0;
+  for (const [day, [away, night, work]] of Object.entries(pay.days || {})) {
+    if (day < start || day > end) continue;
+    minutes += away;
+    nights += night;
+    worked += work;
+    counted++;
+  }
+  const span = Math.round((today - from) / 864e5) + 1;
+  const months = mode === 'ytd' ? span / (365 / 12) : 12;
+  return { start, end, days: span, counted, worked, nights, tafh: minutes / 60,
+           perMonth: { worked: worked / months, nights: nights / months, tafh: minutes / 60 / months } };
 }
 
 // The year's goal: the credit it takes, and what's left for each month from
