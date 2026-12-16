@@ -265,6 +265,21 @@ function monthSection() {
   return box;
 }
 
+// Trapped PPE: premium credit under the threshold doesn't pay its premium
+// until more credit past the threshold releases it, an hour for an hour —
+// how much at each premium, what it's worth, and the credit that frees it
+function trappedRows(t, row) {
+  const levels = t.levels.filter(l => l.trapped);
+  if (!levels.length) return [];
+  const worth = levels.reduce((n, l) => n + l.worth, 0);
+  const paidNow = levels.reduce((n, l) => n + l.extra, 0);
+  return [
+    row(`Trapped PPE: ${hrs(t.trapped)}`, paidNow > 0.005 ? `+${hrs(paidNow)}` : 'not paid', 'trapped'),
+    ...levels.map(l => row(`   ${hrs(l.hours)} at ${l.premium}%: worth +${hrs(l.worth)}`, '', 'trapped sub')),
+    row(`${hrs(t.trapped)} more credit releases it all (+${hrs(worth)})`, '', 'trapped sub'),
+  ];
+}
+
 // The month's pay as his pay report sets it out: the threshold, premium
 // eligible, total credit, the premium at each level, the total in straight
 // time and its gross; the two checks; per diem; take-home
@@ -283,7 +298,8 @@ function summary(p) {
     row(threshold, t.threshold == null ? '–' : hrs(t.threshold)),
     row('PP eligible', hrs(t.premiumCredit)),
     row('Total credit', hrs(p.credit)),
-    ...t.levels.map(l => row(`${hrs(l.hours)} ${l.trapped ? 'trapped, paid at' : 'premium at'} ${l.premium}%`, `+${hrs(l.extra)}`)),
+    ...t.levels.filter(l => !l.trapped).map(l => row(`${hrs(l.hours)} premium at ${l.premium}%`, `+${hrs(l.extra)}`)),
+    ...trappedRows(t, row),
     ...extras,
     row('Total pay in straight time', hrs(p.straight), 'total'),
     row(`× $${num(p.rate)}/hr`, money(p.gross), 'gross'));
@@ -777,7 +793,7 @@ function settingsSection() {
     field('Monthly expenses ($)', 'expenses', s.expenses),
     field('Retirement on top (%)', 'retirement', pct(s.retirement)),
     field('Bonus check on pay above ($)', 'bonus_over', s.bonus_over),
-    field('Trapped premium paid at (%)', 'trapped_rate', s.trapped_rate),
+    field('Trapped PPE paid at (%) — 100: not until released', 'trapped_rate', s.trapped_rate ?? 100),
     h('p', { class: 'sub', text: 'Credit estimates (until you type the real credit):' }),
     hoursField('Minimum a day', 'min_day', hrs(s.min_day ?? ESTIMATE.min_day)),
     field('Time away from base divided by', 'tafb_divisor', s.tafb_divisor ?? ESTIMATE.tafb_divisor),
