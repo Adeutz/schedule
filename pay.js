@@ -150,11 +150,14 @@ export function monthItems(month, pay, entries, whatIfs = []) {
     seen.add(trip.id);
     add(trip, saved[trip.id], false);
   }
-  // Entries for trips the calendar no longer has (dropped, traded, renumbered)
+  // Entries for what the calendar no longer has: a trip dropped, traded or
+  // renumbered isn't paid; an all-day code (TRP…) still is — a TRP day pays
+  // even when a pickup takes its place on the calendar (Alex, Dec 16)
   for (const [id, e] of Object.entries(saved)) {
     if (seen.has(id)) continue;
     const [trip, start] = id.split('|');
-    add({ id, trip, start, end: start, days: e.days ?? null }, e, true);
+    const kept = Boolean(e.allday);
+    add({ id, trip, start, end: e.end || start, days: e.days ?? 1, days_here: e.days ?? 1, allday: kept, name: e.name, kept }, e, !kept);
   }
   // The days last month's trips ran into this one
   const before = prevMonth(month);
@@ -179,7 +182,10 @@ export function monthItems(month, pay, entries, whatIfs = []) {
                  premium: w.premium || null, perDiem: w.per_diem || 0, days: w.days ?? null,
                  entered: true, orphan: false, line: w });
   }
-  return items;
+  // In day order (the month's own lines, with no day, last)
+  return items.map((item, n) => [item, n])
+    .sort(([a, i], [b, j]) => (a.date || '9999').localeCompare(b.date || '9999') || i - j)
+    .map(([item]) => item);
 }
 
 function tripItem(trip, e, month, orphan, settings) {
