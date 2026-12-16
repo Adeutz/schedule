@@ -6,17 +6,23 @@
 // buttons that write his reply to the draft in Mail — the notifier reads it
 // as if he'd answered the draft email. It also holds her key, so his phone
 // shows her page too.
+//
+// Pay (pay.json, with her key: both see it) is a third view, beside Weeks and
+// Month — see payview.js.
 import { words, fromBase64, toBase64, keyFor, open } from './crypto.js';
 import { dayAt, isoDate, firstPick, monthDays, monthsOf } from './days.js';
 import { mailto, dayButtons } from './reply.js';
+import { showPay, reloadPay } from './payview.js';
 
 const KEY = 'schedule-key';             // {salt, key}: her code's key, on this phone only
 const HIS_KEY = 'schedule-draft-key';   // {salt, key}: his code's key, on his phone only
-const VIEW = 'schedule-view';           // 'weeks' or 'month': how this phone last looked
+const VIEW = 'schedule-view';           // 'weeks', 'month' or 'pay': how this phone last looked
 const TRY_AT = 6;                       // digits typed: try the code without waiting for Open
 const $ = id => document.getElementById(id);
 let box = null;                 // data.json as last fetched, still encrypted
 let draftBox = null;             // draft.json, on his phone
+let payBox = null;               // pay.json as last fetched (none until pay is set up)
+let payData = null;              // pay.json opened
 let shown = null;               // the files on screen (their ivs), so they're drawn once
 let her = null;                 // data.json opened
 let mine = null;                // draft.json opened: {wife, to, her_key, draft}
@@ -90,21 +96,29 @@ function render() {
     screen('view');
     return;
   }
-  for (const id of ['updated-line', 'zoom', 'legend']) $(id).hidden = false;
-  // Weeks (the picture) or the month view, when this schedule has one
+  for (const id of ['updated-line', 'zoom']) $(id).hidden = false;
+  // Weeks (the picture), the month view when this schedule has one, or Pay
+  const paying = view === 'pay' && Boolean(payData) && !drafting;
   const monthly = Boolean(data.cells) && view === 'month';
-  $('views').hidden = !data.cells;
-  $('view-weeks').setAttribute('aria-pressed', String(!monthly));
+  $('views').hidden = !data.cells && !payData;
+  $('view-month').hidden = !data.cells;
+  $('view-pay').hidden = !payData || drafting;
+  $('view-weeks').setAttribute('aria-pressed', String(!monthly && !paying));
   $('view-month').setAttribute('aria-pressed', String(monthly));
-  for (const id of ['span', 'frame', 'tools', 'weeks']) $(id).hidden = monthly;
+  $('view-pay').setAttribute('aria-pressed', String(paying));
+  for (const id of ['span', 'frame', 'tools', 'weeks']) $(id).hidden = monthly || paying;
   $('cal').hidden = !monthly;
-  document.title = data.title;
-  $('title').textContent = drafting ? `${data.title} — draft` : data.title;
+  $('paysec').hidden = !paying;
+  $('legend').hidden = paying;
+  document.title = paying ? 'Pay' : data.title;
+  $('title').textContent = paying ? 'Pay' : drafting ? `${data.title} — draft` : data.title;
   $('span').textContent = data.span;
-  $('updated').textContent = drafting
-    ? `Not sent to ${mine.wife} yet`
-    : `Updated ${data.updated_text} (${ago(data.updated)})`;
-  $('note').hidden = !data.note;
+  $('updated').textContent = paying
+    ? `Trips as of ${payData.updated_text}`
+    : drafting
+      ? `Not sent to ${mine.wife} yet`
+      : `Updated ${data.updated_text} (${ago(data.updated)})`;
+  $('note').hidden = !data.note || paying;
   $('note-label').textContent = data.note_label || '';
   $('note-text').textContent = data.note || '';
   $('picture').src = `data:image/png;base64,${data.png}`;
@@ -126,6 +140,11 @@ function render() {
   pick(firstPick(days, decodeURIComponent(location.hash.slice(1)), picked, isoDate(new Date())));
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);   // used once
   if (monthly) drawMonth();
+  if (paying) {
+    $('day').hidden = true;
+    const herKey = saved(KEY);
+    showPay($('paysec'), payData, { herKey, kdf: payBox.kdf, edit: (mine && mine.pay) || null });
+  }
   screen('view');
 }
 
@@ -371,18 +390,22 @@ async function opened(file, name) {
 async function refresh() {
   const hisPhone = Boolean(saved(HIS_KEY));
   try {
-    const [hers, his] = await Promise.all([fetchFile('data.json'),
-                                           hisPhone ? fetchFile('draft.json') : null]);
+    const [hers, his, pays] = await Promise.all([fetchFile('data.json'),
+                                                 hisPhone ? fetchFile('draft.json') : null,
+                                                 fetchFile('pay.json').catch(() => null)]);
     if (!hers) throw new Error('no data.json');
-    [box, draftBox] = [hers, his];
+    [box, draftBox, payBox] = [hers, his, pays];
   } catch {
     if (!box) {
       screen('trouble');
       return;
     }
   }
-  const now = `${box.iv} ${draftBox ? draftBox.iv : ''}`;
-  if (now === shown) return;
+  const now = `${box.iv} ${draftBox ? draftBox.iv : ''} ${payBox ? payBox.iv : ''}`;
+  if (now === shown) {
+    if (view === 'pay') reloadPay();       // his entries may be newer
+    return;
+  }
   if (hisPhone && draftBox) {
     const his = await opened(draftBox, HIS_KEY);
     if (his) {
@@ -399,6 +422,7 @@ async function refresh() {
     showLock(false);
     return;
   }
+  payData = await opened(payBox, KEY);
   shown = now;
   render();
 }
@@ -454,9 +478,10 @@ async function unlock(code) {
     $('passphrase').value = '';
     $('passphrase').blur();
     seeing = 'draft';
-    shown = `${box.iv} ${draftBox && mine ? draftBox.iv : ''}`;
+    payData = await opened(payBox, KEY);
+    shown = `${box.iv} ${draftBox && mine ? draftBox.iv : ''} ${payBox ? payBox.iv : ''}`;
     render();
-  } else if (typed !== code && typed.replace(/\D/g, '').length >= TRY_AT) {
+  } else if (typed !== code && /^\d+$/.test(typed) && typed.length >= TRY_AT) {
     unlock(typed);                      // more was typed meanwhile (a longer code)
   } else if (typed === code) {
     $('wrong').hidden = false;
@@ -467,11 +492,11 @@ $('unlock').addEventListener('submit', event => {
   event.preventDefault();
   unlock($('passphrase').value);
 });
-// The number pad has no Go key: the 6th digit is enough
+// A code of digits only: the 6th is enough (a passphrase of words waits for Open)
 $('passphrase').addEventListener('input', () => {
   const code = $('passphrase').value;
   $('wrong').hidden = true;
-  if (code.replace(/\D/g, '').length >= TRY_AT) unlock(code);
+  if (/^\d+$/.test(code) && code.length >= TRY_AT) unlock(code);
 });
 $('retry').addEventListener('click', refresh);
 $('cancel').addEventListener('click', () => screen('view'));
@@ -488,6 +513,7 @@ $('prev').addEventListener('click', () => step(-1));
 $('next').addEventListener('click', () => step(1));
 $('view-weeks').addEventListener('click', () => showView('weeks'));
 $('view-month').addEventListener('click', () => showView('month'));
+$('view-pay').addEventListener('click', () => showView('pay'));
 $('cal-prev').addEventListener('click', () => {
   const months = monthsOf(Object.keys(data.cells));
   month = months[Math.max(months.indexOf(month) - 1, 0)];
@@ -538,6 +564,6 @@ document.addEventListener('visibilitychange', () => {
 
 // Opened in Safari rather than from the home screen: say how to put it there
 if (navigator.standalone === false) $('hint').hidden = false;
-view = saved(VIEW) === 'month' ? 'month' : 'weeks';
+view = ['month', 'pay'].includes(saved(VIEW)) ? saved(VIEW) : 'weeks';
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 refresh();
