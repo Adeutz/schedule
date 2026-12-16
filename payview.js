@@ -10,7 +10,7 @@ import { fromBase64, open, seal } from './crypto.js';
 import { readFile, update } from './github.js';
 import {
   PREMIUMS, ESTIMATE, parseHours, withColon, hhmm, money, nextMonth, prevMonth, monthItems, monthPay, yearRows, yearTotals,
-  goalPlan, rateFor, thresholdFor, workStats,
+  goalPlan, rateFor, thresholdFor, workStats, taxedChecks, TAX_DEFAULTS,
 } from './pay.js';
 
 const WHAT_IFS = 'pay-what-ifs';        // {month: [what-if, ...]}, on his phone only
@@ -284,6 +284,33 @@ function trappedRows(t, row) {
 // The month's pay as his pay report sets it out: the threshold, premium
 // eligible, total credit, the premium at each level, the total in straight
 // time and its gross; the two checks; per diem; take-home
+// How each check's net is worked out: what comes out of it, line by line
+function taxDetails(taxed) {
+  const line = (label, a, b) => h('div', { class: 'sum-row three' }, h('span', { text: label }),
+    h('span', { class: 'sum-v', text: a }), h('span', { class: 'sum-v', text: b }));
+  const out = (label, key) => line(label, money(-taxed.small[key]), money(-taxed.big[key]));
+  const t = { ...TAX_DEFAULTS, ...((entries.settings || {}).tax || {}) };
+  const when = c => `${dayName(c.paid)}${c.approximate ? ' *' : ''}`;
+  return h('details', { class: 'pay-history pay-tax' },
+    h('summary', { text: 'How the tax estimate is worked out' }),
+    line('', 'Small', 'Big'),
+    line('Paid', when(taxed.small), when(taxed.big)),
+    line('Gross', money(taxed.small.gross), money(taxed.big.gross)),
+    out('401(k), pre-tax', 'k401'),
+    out('Benefits, pre-tax', 'pretax'),
+    out('Federal', 'fed'),
+    out('Social Security', 'ss'),
+    out('Medicare', 'medicare'),
+    out('Minnesota', 'mn'),
+    t.after_tax ? out('After-tax deductions', 'afterTax') : null,
+    line('Net (before per diem)', money(taxed.small.net), money(taxed.big.net)),
+    h('p', { class: 'sub', text: 'Married filing jointly, IRS Publication 15-T (2027) and Minnesota\'s 2027 withholding formula, '
+      + 'counting the year to date (Social Security stops at the wage base, the 401(k) at its limit). '
+      + `401(k): ${(t.k401 || []).map(r => `${r.pct}% from ${shortMonth(r.from)} ${r.from.slice(0, 4)}`).join(', ') || 'none'}. `
+      + (taxed.small.approximate || taxed.big.approximate ? '* Paid in 2026: 2026 limits with the 2027 tables, roughly. ' : '')
+      + 'W-4 and other settings are under Pay settings.' }));
+}
+
 // A what-if, in words
 function whatIfWords(w) {
   const premium = w.premium ? ` at ${w.premium}%` : '';
@@ -326,7 +353,12 @@ function compare(p, pw) {
     dollars('Small check net', p.checks.small.net, pw.checks.small.net),
     dollars('Big check net', p.checks.big.net, pw.checks.big.net),
     dollars('Per diem', p.perDiem, pw.perDiem),
-    dollars('Take-home', p.takeHome, pw.takeHome, 'total'),
+    dollars('Take-home (58%)', p.takeHome, pw.takeHome, 'total'),
+    (() => {
+      const now = taxedChecks(month, pay, entries);
+      const then = taxedChecks(month, pay, entries, { month, small: pw.checks.small.gross, big: pw.checks.big.gross });
+      return dollars('Take-home (taxes)', now.small.net + now.big.net + p.perDiem, then.small.net + then.big.net + pw.perDiem, 'total');
+    })(),
     line('Days worked', String(p.daysWorked), String(pw.daysWorked), `${extraDays < 0 ? '−' : '+'}${Math.abs(extraDays)}`),
     extraDays > 0 ? h('p', { class: 'sub', text: `${money(gain / extraDays)} more take-home for each extra day worked.` }) : null,
     h('div', { class: 'row whatif-row' },
@@ -355,18 +387,24 @@ function summary(p) {
     row('Total pay in straight time', hrs(p.straight), 'total'),
     row(`× $${num(p.rate)}/hr`, money(p.gross), 'gross'));
   if (editing && editing.key === 'threshold') box.append(form(editing));
+  // Each check's net two ways (Dec 16): his blunt 58%, and taxes worked out
+  const blunt = Math.round(((entries.settings || {}).take_home ?? 0.58) * 100);
+  const taxed = taxedChecks(month, pay, entries);
+  const taxHome = taxed.small.net + taxed.big.net + p.perDiem;
+  const four = (label, a, b, c, cls) => h('div', { class: `sum-row four${cls ? ` ${cls}` : ''}` }, h('span', { text: label }),
+    h('span', { class: 'sum-v', text: a }), h('span', { class: 'sum-v', text: b }), h('span', { class: 'sum-v', text: c }));
   const checks = h('div', { class: 'pay-sum' },
-    h('div', { class: 'sum-row sum-head' }, h('span', {}), h('span', { class: 'sum-v', text: 'Gross' }),
-      h('span', { class: 'sum-v', text: `Net at ${Math.round(((entries.settings || {}).take_home ?? 0.58) * 100)}%` })),
-    h('div', { class: 'sum-row three' }, h('span', { text: `Small check · ${hrs(p.checks.small.hours)}` }),
-      h('span', { class: 'sum-v', text: money(p.checks.small.gross) }), h('span', { class: 'sum-v', text: money(p.checks.small.net) })),
-    h('div', { class: 'sum-row three' }, h('span', { text: `Big check · ${hrs(p.checks.big.hours)}` }),
-      h('span', { class: 'sum-v', text: money(p.checks.big.gross) }), h('span', { class: 'sum-v', text: money(p.checks.big.net) })),
-    h('p', { class: 'sub', text: 'The big check has the per diem in its net (it isn\'t taxed).' }));
+    four('', 'Gross', `Net ${blunt}%`, 'Net, taxes', 'sum-head'),
+    four(`Small check · ${hrs(p.checks.small.hours)}`, money(p.checks.small.gross), money(p.checks.small.net), money(taxed.small.net)),
+    four(`Big check · ${hrs(p.checks.big.hours)}`, money(p.checks.big.gross), money(p.checks.big.net), money(taxed.big.net + p.perDiem)),
+    h('p', { class: 'sub', text: 'The big check\'s net has the per diem in it (it isn\'t taxed).' }),
+    taxDetails(taxed));
   const rest = h('div', { class: 'pay-sum' },
     row('Per diem (not taxed)', money(p.perDiem)),
     row('Days worked (not TRP or unused reserve)', String(p.daysWorked)),
-    row(`Take-home at ${Math.round(((entries.settings || {}).take_home ?? 0.58) * 100)}% + per diem`, money(p.takeHome), 'total'),
+    row(`Take-home at ${blunt}% + per diem`, money(p.takeHome), 'total'),
+    row('Take-home, taxes worked out + per diem', money(taxHome), 'total'),
+    row(`   Difference`, `${taxHome - p.takeHome < 0 ? '−' : '+'}${money(Math.abs(taxHome - p.takeHome))}`, 'trapped sub'),
     row('After monthly expenses', money(p.afterExpenses)),
     row('Yearly pace', money(p.yearPace)),
     p.perDay == null ? null : row('Credit per day flown', hrs(p.perDay)));
@@ -869,7 +907,7 @@ function sickSection() {
   const older = calls.filter(c => !recent.includes(c));
   if (older.length) {
     const years = [...new Set(older.map(c => c.month.slice(0, 4)))];
-    box.append(h('details', { class: 'pay-history', open: editing && String(editing.key).startsWith('sick:') && older.some(c => editing.key === `sick:${c.key}`) },
+    box.append(h('details', { class: 'pay-history sick-history', open: editing && String(editing.key).startsWith('sick:') && older.some(c => editing.key === `sick:${c.key}`) },
       h('summary', { text: `Earlier sick calls (${count(older)}, back to ${older[older.length - 1].month.slice(0, 4)})` }),
       ...years.map(y => {
         const mine = older.filter(c => c.month.startsWith(y));
@@ -914,6 +952,7 @@ function sickForm(call) {
 
 function settingsSection() {
   const s = entries.settings || {};
+  const tax = { ...TAX_DEFAULTS, ...(s.tax || {}) };
   const pct = v => v == null ? '' : String(Math.round(v * 1000) / 10);
   const f = h('form', { class: 'pay-form', autocomplete: 'off' },
     h('p', { class: 'sub', text: `Pay rate now: $${num(rateFor(s, month))}/hr. Rates (the month each starts: rate), one a line:` }),
@@ -929,7 +968,19 @@ function settingsSection() {
     field('Time away from base divided by', 'tafb_divisor', s.tafb_divisor ?? ESTIMATE.tafb_divisor),
     hoursField('A reserve day pays', 'reserve_day', hrs(s.reserve_day ?? ESTIMATE.reserve_day)),
     field('Deadheads count at (%)', 'deadhead_pct', s.deadhead_pct ?? ESTIMATE.deadhead_pct),
-    field('First month worked out here (YYYY-MM)', 'track_from', s.track_from, '', 'text'));
+    field('First month worked out here (YYYY-MM)', 'track_from', s.track_from, '', 'text'),
+    h('p', { class: 'sub', text: 'Taxes (married filing jointly):' }),
+    h('label', { class: 'pay-field' }, h('span', { text: 'W-4 Step 2 box checked (two jobs)' }),
+      h('input', { name: 'tax_step2', type: 'checkbox', checked: Boolean(tax.step2) })),
+    field('W-4 Step 3: dependents and other credits ($ a year)', 'tax_step3', tax.step3 || ''),
+    field('W-4 Step 4(a): other income ($ a year)', 'tax_step4a', tax.step4a || ''),
+    field('W-4 Step 4(b): deductions ($ a year)', 'tax_step4b', tax.step4b || ''),
+    field('W-4 Step 4(c): extra withholding ($ a check)', 'tax_step4c', tax.step4c || ''),
+    field('W-4MN allowances', 'tax_mn_allowances', tax.mn_allowances || 0),
+    field('Pre-tax benefits ($ a check: health, dental, HSA…)', 'tax_pretax', tax.pretax ?? 600),
+    field('After-tax deductions ($ a check: union dues…)', 'tax_after_tax', tax.after_tax || ''),
+    h('p', { class: 'sub', text: '401(k) pre-tax % (the month it starts: %), one a line:' }),
+    h('textarea', { name: 'tax_k401', rows: 2 }, (tax.k401 || []).map(r => `${r.from}: ${r.pct}`).join('\n')));
   const errors = h('p', { class: 'wrong', hidden: true });
   f.append(errors, h('button', { class: 'go', type: 'submit' }, 'Save settings'));
   f.onsubmit = e => {
@@ -952,7 +1003,17 @@ function settingsSection() {
       };
       const tf = f.elements.track_from.value.trim();
       if (!/^\d{4}-\d{2}$/.test(tf)) throw new Error('First month: like 2026-12');
-      const next = { ...s, rates, take_home: n('take_home') / 100,
+      const k401 = f.elements.tax_k401.value.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+        const m = /^(\d{4}-\d{2})\s*[:=]\s*([\d.]+)\s*%?$/.exec(l);
+        if (!m) throw new Error(`401(k): "${l}" — write it like 2027-01: 30`);
+        return { from: m[1], pct: Number(m[2]) };
+      });
+      const money0 = name => { const t = f.elements[name].value.replace(/[$,\s]/g, ''); const v = t ? Number(t) : 0;
+        if (Number.isNaN(v)) throw new Error(`${name.replace('tax_', '').replace(/_/g, ' ')}: a number`); return v; };
+      const taxNext = { step2: f.elements.tax_step2.checked, step3: money0('tax_step3'), step4a: money0('tax_step4a'),
+                        step4b: money0('tax_step4b'), step4c: money0('tax_step4c'), mn_allowances: money0('tax_mn_allowances'),
+                        pretax: money0('tax_pretax'), after_tax: money0('tax_after_tax'), k401 };
+      const next = { ...s, rates, take_home: n('take_home') / 100, tax: taxNext,
                      advance_hours: n('advance_hours'), expenses: n('expenses'), retirement: n('retirement') / 100,
                      bonus_over: n('bonus_over'), trapped_rate: n('trapped_rate'), track_from: tf,
                      min_day: hoursOf('min_day'), tafb_divisor: n('tafb_divisor'), reserve_day: hoursOf('reserve_day'),
