@@ -224,8 +224,9 @@ function premiumLevels(parts) {
       trapped.set(part.premium, level);
     }
   }
-  const order = (a, b) => a.premium - b.premium;
-  return [...[...paid.values()].sort(order), ...[...trapped.values()].sort(order)];
+  // Paid as his pay report lists it (lowest first); trapped highest first (his choice)
+  return [...[...paid.values()].sort((a, b) => a.premium - b.premium),
+          ...[...trapped.values()].sort((a, b) => b.premium - a.premium)];
 }
 
 // The days he went to work in the month (Alex, Dec 16): each day of a trip,
