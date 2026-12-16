@@ -115,6 +115,7 @@
   }
   .mine h2 { margin: 0; font-size: 17px; }
   .mine .sub { margin-top: 2px; }
+  .mine .mine-last { margin-top: 8px; color: var(--ink); font-size: 14px; }
   .mine ul { margin: 10px 0 0; font-size: 15px; }
   .mine .go { margin-top: 14px; }
   .mine details { margin-top: 12px; font-size: 14px; }
@@ -195,7 +196,15 @@
     display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
   }
   /* Pay: the month's trips and what they pay, the year, the goal */
-  .pay { margin-top: 14px; }
+  .pay { margin-top: 8px; }
+  .day-pay { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .day-pay-title { margin: 0; font-size: 15px; }
+  .day-pay .paylist { margin-top: 6px; }
+  .pay-head { display: flex; align-items: center; gap: 10px; margin: 26px 0 0; }
+  .pay-head h2 { flex: 1; margin: 0; }
+  .pay-units { margin: 0; flex: none; }
+  .pay-units button { padding: 5px 9px; font-size: 13px; }
+  .pay-row.est .pay-fig { font-style: italic; }
   .pay .stats { margin-top: 10px; }
   .pay .stats + .stats { margin-top: 6px; }
   .pay h2 { margin-top: 26px; }
@@ -287,6 +296,7 @@
       </div>
     </div>
     <p class="sub" id="mine-none"></p>
+    <p class="sub mine-last" id="mine-last" hidden></p>
     <p class="done" id="mine-done" hidden></p>
   </section>
   <h1 id="title"></h1>
@@ -297,9 +307,7 @@
   <div class="seg views" id="views" hidden>
     <button id="view-weeks" type="button">Weeks</button>
     <button id="view-month" type="button">Month</button>
-    <button id="view-pay" type="button" hidden>Pay</button>
   </div>
-  <section class="pay" id="paysec" hidden aria-live="polite"></section>
   <div class="frame" id="frame">
     <div class="pic" id="pic"><img id="picture" alt=""><div class="mark" id="mark" hidden></div></div>
   </div>
@@ -331,10 +339,12 @@
     </div>
     <p class="note" id="day-note" hidden></p>
     <ol class="times" id="day-items"></ol>
+    <div class="day-pay" id="day-pay" hidden aria-live="polite"></div>
     <p class="sub zone">Times are Central time.</p>
     <div class="acts" id="day-acts" hidden></div>
     <div class="message" id="day-message" hidden><button class="chip" id="day-message-btn" type="button"></button></div>
   </section>
+  <section class="pay" id="paysec" hidden aria-live="polite"></section>
   <div id="weeks"></div>
   <p class="legend" id="legend"></p>
   <p class="foot">Updates whenever a new schedule is sent.
