@@ -228,6 +228,24 @@ function premiumLevels(parts) {
   return [...[...paid.values()].sort(order), ...[...trapped.values()].sort(order)];
 }
 
+// The days he went to work in the month (Alex, Dec 16): each day of a trip,
+// layovers included, and sim or ground school — not unused reserve (a
+// reserve day with no flying), and not TRP or the other all-day codes
+export function daysWorked(month, items) {
+  const days = new Set();
+  const used = trip => !trip.reserve || Object.values(trip.block || {}).some(([fly, ride]) => fly + ride > 0);
+  for (const item of items) {
+    const trip = item.trip;
+    if (!trip || trip.allday || item.orphan || !['trip', 'carry'].includes(item.kind) || !used(trip)) continue;
+    const from = item.kind === 'carry' ? `${month}-01` : trip.start;
+    for (let d = new Date(`${from}T12:00Z`); d <= new Date(`${trip.end || trip.start}T12:00Z`); d.setUTCDate(d.getUTCDate() + 1)) {
+      const day = d.toISOString().slice(0, 10);
+      if (day.startsWith(month)) days.add(day);
+    }
+  }
+  return days.size;
+}
+
 // The month's pay, from its items (monthItems) and the settings
 export function monthPay(month, items, entries) {
   const settings = entries.settings || {};
@@ -272,7 +290,7 @@ export function monthPay(month, items, entries) {
   const days = flown.reduce((s, i) => s + (i.days || 0), 0);
   const tripCredit = flown.reduce((s, i) => s + i.credit, 0);
   return {
-    month, credit, extras, straight, rate, gross, perDiem, takeHome, itemPay,
+    month, credit, extras, straight, rate, gross, perDiem, takeHome, itemPay, daysWorked: daysWorked(month, items),
     afterExpenses: takeHome - (settings.expenses ?? 0),
     yearPace: gross * 12,
     ppe: { threshold: threshold.value, thresholdFrom: threshold.from, premiumCredit, payable,
@@ -306,13 +324,16 @@ export function yearRows(year, pay, entries) {
     if (tracked) {
       const p = monthPay(month, monthItems(month, pay, entries), entries);
       rows.push({ month, tracked: true, credit: p.straight, pay: p.gross, perDiem: p.perDiem,
-                  daysOff: stats ? stats.days_off : null, nights: stats ? stats.nights : null,
+                  daysOff: stats ? stats.days_off : null, daysWorked: p.daysWorked, nights: stats ? stats.nights : null,
                   tafh: stats ? clockHours(stats.tafh) : null, missing: p.missing });
       continue;
     }
     const h = (entries.history || {})[month];
     rows.push(h ? { month, tracked: false, credit: h.credit, pay: h.pay ?? (h.credit || 0) * rateFor(settings, month),
-                    perDiem: h.per_diem ?? null, daysOff: h.days_off ?? null, daysWorked: h.days_worked ?? null,
+                    perDiem: h.per_diem ?? null, daysOff: h.days_off ?? null,
+                    // His spreadsheet kept days off (2022: days worked): the rest of the month, roughly
+                    daysWorked: h.days_worked ?? (h.days_off != null ? new Date(year, m, 0).getDate() - h.days_off : null),
+                    workedRough: h.days_worked == null && h.days_off != null,
                     nights: h.nights ?? null, tafh: null, line: h.line, note: h.note }
                 : { month, tracked: false, credit: null, pay: null, perDiem: null, daysOff: null, nights: null, tafh: null });
   }
@@ -338,6 +359,8 @@ export function yearTotals(year, rows, entries) {
     pay, perDiem,
     credit: sum(withPay, 'credit'), creditAvg: avg(withPay, 'credit'),
     daysOff: sum(rows, 'daysOff'), daysOffAvg: avg(rows, 'daysOff'),
+    daysWorked: sum(rows, 'daysWorked'), daysWorkedAvg: avg(rows, 'daysWorked'),
+    workedRough: rows.some(r => r.workedRough),
     nights: sum(rows, 'nights'), nightsAvg: avg(rows, 'nights'),
     tafh: rows.some(r => r.tafh != null) ? sum(rows, 'tafh') : null, tafhAvg: avg(rows, 'tafh'),
     totalComp: pay * (1 + retirement) + (perDiem || 0),
