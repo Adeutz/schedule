@@ -1,36 +1,49 @@
-// The Pay tab: a month's pay (its trips from the calendar, with what Alex
-// typed for each), the year month by month, his goal, sick calls and
-// settings. Both of them see it; only his phone changes it — his entries go
-// straight to the page's repo (pay-entries.json) with the token only his
-// view holds, encrypted with her key like everything else here. What-ifs
-// (a trip he's thinking of picking up) stay on his phone.
+// Pay, in the Month view (Alex's choice, Dec 16): the day picked on the
+// calendar shows what it pays under its details — tap a trip there to enter
+// its credit, premium and per diem (its days are known) — and below the day,
+// the month's pay: its totals, each trip and what it pays, then the year,
+// his goal, sick calls and settings. Both of them see it; only his phone
+// changes it: his entries go straight to the page's repo (pay-entries.json,
+// github.js), encrypted with her key like everything here. What-ifs (a trip
+// he's thinking of picking up) stay on his phone.
 import { fromBase64, open, seal } from './crypto.js';
+import { readFile, update } from './github.js';
 import {
-  PREMIUMS, parseHours, hhmm, money, nextMonth, prevMonth, monthItems, monthPay, yearRows, yearTotals,
+  PREMIUMS, ESTIMATE, parseHours, hhmm, money, nextMonth, monthItems, monthPay, yearRows, yearTotals,
   goalPlan, rateFor, thresholdFor,
 } from './pay.js';
 
 const WHAT_IFS = 'pay-what-ifs';        // {month: [what-if, ...]}, on his phone only
-let el = null;                          // the tab's section
+const UNITS = 'pay-units';              // 'hm' (23:05, his choice) or 'dec' (23.08), each phone its own
+const ENTRIES = 'pay-entries.json';
+let el = null;                          // the month's pay, below the day
+let dayEl = null;                       // the picked day's pay, inside its details
 let pay = null;                         // pay.json opened
 let entries = null;                     // pay-entries.json opened
 let ctx = null;                         // {herKey: {salt, key}, kdf, edit: {repo, token, file, committer} | null}
-let month = null;                       // '2026-12'
-let year = null;                        // 2026
-let editing = null;                     // what the form is open for
-let status = '';                        // 'Saving…', 'Saved', or what went wrong
+let goTo = null;                        // goTo(date): the calendar picks that day
+let month = null;                       // '2026-12': the month the calendar shows
+let date = null;                        // '2026-12-15': the day picked
+let year = null;
+let editing = null;                     // {key, scope: 'day'|'list', kind, item, date}
+let status = '';
 let loadedFor = null;
 
-const today = () => {
+const thisMonth = () => {
   const d = new Date();
-  return { month: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`, year: d.getFullYear() };
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 };
 const monthName = (m, style = 'long') => new Date(`${m}-15T12:00`).toLocaleDateString('en-US', { month: style, year: 'numeric' });
 const shortMonth = m => new Date(`${m}-15T12:00`).toLocaleDateString('en-US', { month: 'short' });
+const dayName = d => new Date(`${d}T12:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 // 1650 -> '1650', 83.20 -> '83.2', 5.00 -> '5' (zeros dropped after the point only)
 const num = (n, digits = 2) => n == null ? '–'
   : Number(n).toFixed(digits).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
 const canEdit = () => Boolean(ctx && ctx.edit);
+const decimal = () => { try { return localStorage.getItem(UNITS) === 'dec'; } catch { return false; } };
+// Hours as this phone shows them: 23:05, or 23.08
+const hrs = n => n == null ? '–' : decimal() ? num(n) : hhmm(n);
+const trackFrom = () => ((entries && entries.settings) || {}).track_from || '0000-00';
 
 // A small way to build the page: h('p', {class: 'sub'}, 'text', child…)
 function h(tag, attrs = {}, ...kids) {
@@ -61,64 +74,43 @@ function keepWhatIfs(all) {
 const whatIfsFor = m => canEdit() ? savedWhatIfs()[m] || [] : [];
 
 // ── Reading and saving his entries ──────────────────────────────────────────
-const api = () => `https://api.github.com/repos/${ctx.edit.repo}/contents/${ctx.edit.file}`;
-const headers = () => ({ Authorization: `Bearer ${ctx.edit.token}`, Accept: 'application/vnd.github+json',
-                         'X-GitHub-Api-Version': '2022-11-28' });
-
-// The entries file as it is now: {box, sha} (his phone asks GitHub itself:
-// the page's copy can be a minute behind; hers reads the page's)
-async function fetchEntries() {
-  if (canEdit()) {
-    const response = await fetch(api(), { headers: headers(), cache: 'no-store' });
-    if (response.status === 404) return null;
-    if (!response.ok) throw new Error(`GitHub said ${response.status}`);
-    const body = await response.json();
-    return { box: JSON.parse(atob(body.content.replace(/\s/g, ''))), sha: body.sha };
-  }
-  const response = await fetch(`pay-entries.json?t=${Date.now()}`, { cache: 'no-store' });
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return { box: await response.json(), sha: null };
-}
+const herKey = () => fromBase64(ctx.herKey.key);
 
 async function loadEntries() {
-  const got = await fetchEntries();
-  entries = got ? await open(got.box, fromBase64(ctx.herKey.key)) : null;
+  if (canEdit()) {                       // his phone asks GitHub itself: the page's copy can be a minute behind
+    const got = await readFile(ctx.edit, ENTRIES);
+    entries = got ? await open(got.data, herKey()) : null;
+    return;
+  }
+  const response = await fetch(`${ENTRIES}?t=${Date.now()}`, { cache: 'no-store' });
+  if (response.status === 404) {
+    entries = null;
+    return;
+  }
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  entries = await open(await response.json(), herKey());
 }
 
-// A change to his entries: made to the newest copy, then saved; tried again
-// once if the file changed meanwhile
+// A change to his entries, made to the newest copy and saved
 async function save(change, what = 'Saved') {
   if (!canEdit()) return;
   status = 'Saving…';
   draw();
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const got = await fetchEntries();
-      const fresh = got ? await open(got.box, fromBase64(ctx.herKey.key)) : entries;
+  try {
+    let fresh = null;
+    await update(ctx.edit, ENTRIES, async box => {
+      fresh = box ? await open(box, herKey()) : entries;
       change(fresh);
-      const box = await seal(fresh, fromBase64(ctx.herKey.key), (got && got.box.kdf) || ctx.kdf);
-      const body = { message: 'Update', content: btoa(JSON.stringify(box)), committer: ctx.edit.committer };
-      if (got) body.sha = got.sha;
-      const response = await fetch(api(), { method: 'PUT', headers: headers(), body: JSON.stringify(body) });
-      if ((response.status === 409 || response.status === 422) && attempt === 0) continue;
-      if (response.status === 401 || response.status === 403) {
-        throw new Error(`GitHub refused the pay token (${response.status}): it may have run out. Make a new one `
-          + "and put it in config.json as 'schedule_page_pay_token'");
-      }
-      if (!response.ok) throw new Error(`GitHub said ${response.status}`);
-      entries = fresh;
-      status = what;
-      editing = null;
-      draw();
-      return;
-    } catch (e) {
-      status = e.message.startsWith('GitHub refused') ? `Couldn't save. ${e.message}.`
-        : `Couldn't save (${e.message}). Check the connection and try again.`;
-      draw();
-      return;
-    }
+      return seal(fresh, herKey(), (box && box.kdf) || ctx.kdf);
+    });
+    entries = fresh;
+    status = what;
+    editing = null;
+  } catch (e) {
+    status = e.status === 401 || e.status === 403 ? `Couldn't save. ${e.message}.`
+      : `Couldn't save (${e.message}). Check the connection and try again.`;
   }
+  draw();
 }
 
 const monthEntry = (all, m) => {
@@ -127,15 +119,15 @@ const monthEntry = (all, m) => {
   return all.months[m];
 };
 
-// ── Showing it ──────────────────────────────────────────────────────────────
-// Called by the page with pay.json opened and what it needs to read and save
-export async function showPay(section, payData, context) {
-  el = section;
-  pay = payData;
-  ctx = context;
-  if (!month) ({ month, year } = today());
-  const key = `${context.herKey.key}|${Boolean(context.edit)}`;
+// ── What the page calls ─────────────────────────────────────────────────────
+// The Month view is showing: its pay, for `month` and the day picked
+export async function showPay(options) {
+  ({ section: el, dayBox: dayEl, payData: pay, context: ctx, goTo } = options);
+  month = options.month;
+  date = options.date;
+  const key = `${ctx.herKey.key}|${Boolean(ctx.edit)}`;
   if (loadedFor !== key || !entries) {
+    el.hidden = false;
     el.replaceChildren(h('p', { class: 'sub', text: 'Loading pay…' }));
     try {
       await loadEntries();
@@ -148,37 +140,86 @@ export async function showPay(section, payData, context) {
   draw();
 }
 
+// The calendar moved to another month, or another day was picked
+export function payFocus(m, d) {
+  if (!el) return;
+  if (editing && editing.scope === 'day' && editing.date !== d) editing = null;
+  month = m;
+  date = d;
+  draw();
+}
+
+export function hidePay() {
+  if (el) el.hidden = true;
+  if (dayEl) dayEl.hidden = true;
+}
+
 // Back on screen: his newest entries (her phone sees what he typed meanwhile)
 export async function reloadPay() {
-  if (!ctx || !el || editing) return;
+  if (!ctx || !el || el.hidden || editing) return;
   try {
     await loadEntries();
     draw();
   } catch {}
 }
 
-function months() {
-  const all = new Set([...Object.keys(pay.trips || {}), ...Object.keys(pay.stats || {}),
-                       ...Object.keys((entries && entries.months) || {}), today().month]);
-  const from = ((entries && entries.settings) || {}).track_from;
-  return [...all].filter(m => !from || m >= from).sort();
+// ── Showing it ──────────────────────────────────────────────────────────────
+function computed(m) {
+  const whatIfs = whatIfsFor(m);
+  const items = monthItems(m, pay, entries, whatIfs);
+  const p = monthPay(m, items.filter(i => i.kind !== 'whatif'), entries);
+  const pw = whatIfs.length ? monthPay(m, items, entries) : null;
+  return { items, p, pw };
 }
 
 function draw() {
   if (!el) return;
+  el.hidden = false;
   if (!entries) {
     el.replaceChildren(h('p', { class: 'sub', text: 'Pay isn\'t set up yet: the notifier starts it within 15 minutes.' }));
+    if (dayEl) dayEl.hidden = true;
     return;
   }
-  const list = months();
-  if (!list.includes(month)) month = list.includes(today().month) ? today().month : list[list.length - 1];
+  drawDay();
   el.replaceChildren(...[
-    monthSection(list),
+    monthSection(),
     yearSection(),
     goalSection(),
     sickSection(),
     canEdit() ? settingsSection() : null,
-    h('p', { class: 'sub pay-status', text: status || (canEdit() ? 'Tap a trip to enter its credit.' : '') }),
+    h('p', { class: 'sub pay-status', text: status }),
+  ].filter(Boolean));
+}
+
+// Does an item belong on a day? A trip on each of its days, a carried trip
+// on its days this month; anything else on its own day
+function covers(item, d) {
+  if (item.kind === 'trip' && item.trip) return item.trip.start <= d && d <= (item.trip.end || item.trip.start);
+  if (item.kind === 'carry') return item.date <= d && d <= item.trip.end;
+  return item.date === d;
+}
+
+function drawDay() {
+  if (!dayEl) return;
+  if (!date || date.slice(0, 7) !== month || month < trackFrom()) {
+    dayEl.hidden = true;
+    return;
+  }
+  const { items, p, pw } = computed(month);
+  const here = items.filter(i => covers(i, date));
+  const adding = editing && editing.scope === 'day' && editing.key === 'new' && editing.date === date;
+  if (!here.length && !canEdit()) {
+    dayEl.hidden = true;
+    return;
+  }
+  dayEl.hidden = false;
+  dayEl.replaceChildren(...[       // (replaceChildren would write a null out as "null")
+    h('p', { class: 'day-pay-title' }, h('b', { text: 'Pay' }), here.length ? '' : h('span', { class: 'sub', text: ' · nothing on this day' })),
+    here.length ? h('ul', { class: 'paylist' }, here.map(i => itemRow(i, p, pw, 'day'))) : null,
+    adding ? form(editing) : null,
+    canEdit() && !adding ? h('div', { class: 'chips pay-adds' },
+      h('button', { class: 'chip', type: 'button', onclick: () => openForm({ key: 'new', scope: 'day', kind: 'line', date }) }, '+ Add pay to this day'),
+      h('button', { class: 'chip', type: 'button', onclick: () => openForm({ key: 'new', scope: 'day', kind: 'whatif', date }) }, '+ What if…')) : null,
   ].filter(Boolean));
 }
 
@@ -186,46 +227,40 @@ function stat(value, label) {
   return h('div', {}, h('b', { text: value }), h('span', { text: label }));
 }
 
-function monthSection(list) {
-  const at = list.indexOf(month);
-  const whatIfs = whatIfsFor(month);
-  const items = monthItems(month, pay, entries, whatIfs);
-  const real = items.filter(i => i.kind !== 'whatif');
-  const p = monthPay(month, real, entries);
-  const withWhatIfs = whatIfs.length ? monthPay(month, items, entries) : null;
-  const stats = (pay.stats || {})[month] || {};
+function monthSection() {
+  const units = h('div', { class: 'seg pay-units' },
+    h('button', { type: 'button', 'aria-pressed': String(!decimal()), onclick: () => setUnits('hm') }, '23:05'),
+    h('button', { type: 'button', 'aria-pressed': String(decimal()), onclick: () => setUnits('dec') }, '23.08'));
   const box = h('section', { class: 'pay-month' },
-    h('div', { class: 'cal-head' },
-      h('button', { class: 'step', type: 'button', 'aria-label': 'Month before', disabled: at <= 0,
-                    onclick: () => { month = list[at - 1]; editing = null; draw(); } }, '‹'),
-      h('h2', { text: monthName(month) }),
-      h('button', { class: 'step', type: 'button', 'aria-label': 'Month after', disabled: at >= list.length - 1,
-                    onclick: () => { month = list[at + 1]; editing = null; draw(); } }, '›')),
-    h('div', { class: 'stats' },
-      stat(money(p.gross), 'Gross'),
-      stat(money(p.takeHome), 'Take-home (est.)'),
-      stat(hhmm(p.straight), 'Credit (straight)'),
-      stat(money(p.perDiem), 'Per diem')),
-    h('div', { class: 'stats' },
-      stat(stats.tafh || '–', 'Time away (TAFH)'),
-      stat(stats.nights == null ? '–' : String(stats.nights), 'Nights away'),
-      stat(stats.days_off == null ? '–' : String(stats.days_off), 'Days off'),
-      stat(p.perDay == null ? '–' : num(p.perDay), 'Credit per day')),
-  );
-  if (withWhatIfs) {
+    h('div', { class: 'pay-head' }, h('h2', { text: `Pay · ${monthName(month)}` }), units));
+  if (month < trackFrom()) {
+    const old = (entries.history || {})[month];
+    box.append(h('p', { class: 'sub', text: old
+      ? `From your spreadsheet: ${hrs(old.credit)} credit, ${money(old.pay)} gross.`
+      : `Pay is kept here from ${monthName(trackFrom())} on.` }));
+    return box;
+  }
+  const { items, p, pw } = computed(month);
+  box.append(h('div', { class: 'stats' },
+    stat(money(p.gross), 'Gross'),
+    stat(money(p.takeHome), 'Take-home (est.)'),
+    stat(hrs(p.straight), 'Credit (straight)'),
+    stat(money(p.perDiem), 'Per diem')));
+  if (pw) {
     box.append(h('p', { class: 'note pay-whatif-sum' },
       h('b', { text: 'With your what-ifs: ' }),
-      `${money(withWhatIfs.gross)} gross (+${money(withWhatIfs.gross - p.gross)}), `
-      + `${money(withWhatIfs.takeHome)} take-home, ${hhmm(withWhatIfs.straight)} credit.`));
+      `${money(pw.gross)} gross (+${money(pw.gross - p.gross)}), ${money(pw.takeHome)} take-home, ${hrs(pw.straight)} credit.`));
   }
-  if (p.missing) box.append(h('p', { class: 'sub pay-warn', text: `${p.missing} trip${p.missing > 1 ? 's' : ''} still need${p.missing > 1 ? '' : 's'} credit.` }));
+  if (p.missing) box.append(h('p', { class: 'sub pay-warn', text: `${p.missing} still need${p.missing > 1 ? '' : 's'} credit (TRP and the like can't be estimated).` }));
+  if (p.estimates) box.append(h('p', { class: 'sub', text: `${p.estimates} trip${p.estimates > 1 ? 's are' : ' is'} estimated from the calendar (est.)`
+    + (canEdit() ? '; tap one to enter its real credit.' : '.') }));
   box.append(ppeLine(p), checksLine(p));
-  box.append(h('ul', { class: 'paylist' }, items.map(item => itemRow(item))));
-  if (editing && editing.where === 'new') box.append(form(editing));
+  box.append(h('ul', { class: 'paylist' }, items.map(i => itemRow(i, p, pw, 'list'))));
+  if (editing && editing.scope === 'list' && editing.key === 'new') box.append(form(editing));
   if (canEdit()) {
     box.append(h('div', { class: 'chips pay-adds' },
-      h('button', { class: 'chip', type: 'button', onclick: () => openForm({ where: 'new', kind: 'line' }) }, '+ Add a line'),
-      h('button', { class: 'chip', type: 'button', onclick: () => openForm({ where: 'new', kind: 'whatif' }) }, '+ What if…')));
+      h('button', { class: 'chip', type: 'button', onclick: () => openForm({ key: 'new', scope: 'list', kind: 'extra', date: null }) },
+        '+ Add to the month (HSM/SORT…)')));
   }
   return box;
 }
@@ -236,16 +271,16 @@ function ppeLine(p) {
     ? 'PPE threshold not set'
     : `PPE threshold ${num(t.threshold)}${t.thresholdFrom ? ` (from ${shortMonth(t.thresholdFrom)})` : ''}`;
   const detail = t.premiumCredit
-    ? ` · premium paid on ${hhmm(t.payable)} of ${hhmm(t.premiumCredit)}`
-      + (t.trapped ? ` (${hhmm(t.trapped)} trapped)` : '') + ` · +${hhmm(t.extra)} premium`
+    ? ` · premium paid on ${hrs(t.payable)} of ${hrs(t.premiumCredit)}`
+      + (t.trapped ? ` (${hrs(t.trapped)} trapped)` : '') + ` · +${hrs(t.extra)} premium`
     : ' · no premium trips';
   const line = h('p', { class: 'sub pay-line' }, words + detail);
   if (canEdit()) {
-    line.append(' ', h('button', { class: 'link', type: 'button', onclick: () => openForm({ where: 'threshold' }) },
+    line.append(' ', h('button', { class: 'link', type: 'button', onclick: () => openForm({ key: 'threshold', scope: 'list' }) },
       t.threshold == null || t.thresholdFrom ? 'Set it' : 'Change'));
   }
   const out = h('div', {}, line);
-  if (editing && editing.where === 'threshold') out.append(form(editing));
+  if (editing && editing.key === 'threshold') out.append(form(editing));
   return out;
 }
 
@@ -253,40 +288,75 @@ function checksLine(p) {
   const after = nextMonth(month);
   return h('p', { class: 'sub pay-line' },
     `Paychecks: ${shortMonth(month)} 22 ${money(p.checks.advance.net)} · ${shortMonth(after)} 7 ${money(p.checks.rest.net)}`
-    + ` (est.) · rate $${num(p.rate)}/hr · ${money(p.yearPace)}/yr pace · ${money(p.afterExpenses)} after expenses`);
+    + ` (est.) · $${num(p.rate)}/hr · ${money(p.yearPace)}/yr pace · ${money(p.afterExpenses)} after expenses`
+    + (p.perDay == null ? '' : ` · ${hrs(p.perDay)} credit per day flown`));
 }
 
-function itemRow(item) {
+function itemRow(item, p, pw, where) {
   const trip = item.trip || {};
   const title = h('span', { class: 'pay-what' }, h('b', { text: item.label }),
+    trip.allday && trip.name ? h('span', { class: 'sub', text: trip.name }) : null,
     item.kind === 'whatif' ? h('span', { class: 'tag', text: 'what if' }) : null,
-    item.kind === 'extra' ? h('span', { class: 'tag', text: 'extra pay' }) : null,
+    item.kind === 'extra' && !item.auto ? h('span', { class: 'tag', text: 'extra pay' }) : null,
+    item.kind === 'carry' ? h('span', { class: 'tag', text: `from ${shortMonth(item.entryMonth)}` }) : null,
     item.orphan ? h('span', { class: 'tag warn', text: 'not on the calendar now' }) : null,
     trip.deadhead ? h('span', { class: 'tag', text: 'deadhead' }) : null);
-  const sub = item.kind === 'trip' && trip.when
-    ? `${trip.when} · ${trip.days} day${trip.days > 1 ? 's' : ''}${trip.route ? ` · ${trip.route}` : ''}`
-    : item.kind === 'carry' ? 'The part flown this month' : item.days ? `${num(item.days)} days` : '';
-  const figures = item.entered
-    ? [`${hhmm(item.credit)} cr`, item.premium ? `${item.premium}%` : null, item.perDiem ? `${money(item.perDiem)} pd` : null,
-       item.carry ? `${hhmm(item.carry)} next month` : null].filter(Boolean).join(' · ')
+  let sub = '';
+  if (item.kind === 'trip' && trip.when) {
+    sub = `${trip.when}${trip.days > 1 ? ` · ${trip.days} days` : ''}${trip.route ? ` · ${trip.route}` : ''}`;
+    if (trip.crosses) sub += ` · ${trip.days_here} of ${trip.days} days paid in ${shortMonth(month)}`;
+    if (where === 'day' && trip.start !== date) sub += ` · pay counted ${dayName(trip.start)}`;
+  } else if (item.kind === 'carry') {
+    sub = `Its last ${item.days > 1 ? `${item.days} days` : 'day'}, at straight time (premium paid in ${shortMonth(item.entryMonth)})`;
+  } else if (item.auto) {
+    sub = `Premium on its days in ${shortMonth(nextMonth(month))}, paid now`;
+  } else if (where === 'list' && item.date) {
+    sub = dayName(item.date);
+  } else if (item.days) {
+    sub = `${num(item.days)} days`;
+  }
+  const earned = (item.kind === 'whatif' ? (pw || {}).itemPay || {} : p.itemPay)[item.id];
+  const figures = item.entered || item.estimated
+    ? [`${item.entered ? '' : '~'}${hrs(item.credit)} cr${item.entered ? '' : ' est.'}`, item.premium ? `${item.premium}%` : null,
+       item.perDiem ? `${money(item.perDiem)} pd` : null, earned != null ? `pays ${money(earned)}` : null].filter(Boolean).join(' · ')
     : canEdit() ? 'Enter credit' : 'No credit yet';
-  const editable = canEdit() && item.kind !== 'carry';
+  const editable = canEdit() && !item.auto;
   const row = h(editable ? 'button' : 'div', {
-    class: `pay-row${item.entered ? '' : ' empty'}${item.kind === 'whatif' ? ' whatif' : ''}`,
+    class: `pay-row${item.entered ? '' : item.estimated ? ' est' : ' empty'}${item.kind === 'whatif' ? ' whatif' : ''}`,
     type: editable ? 'button' : null,
-    onclick: editable ? () => openForm({ where: item.id, kind: item.kind, item }) : null },
+    onclick: editable ? () => edit(item, where) : null },
   h('span', { class: 'pay-left' }, title, sub ? h('small', { text: sub }) : null),
-  h('span', { class: `pay-fig${item.entered ? '' : canEdit() ? ' todo' : ' muted'}`, text: figures }));
+  h('span', { class: `pay-fig${item.entered ? '' : item.estimated ? ' muted' : canEdit() ? ' todo' : ' muted'}`, text: figures }));
   const li = h('li', {}, row);
-  if (editing && editing.where === item.id) li.append(form(editing));
+  if (editing && editing.key === item.id && editing.scope === where) li.append(form(editing));
   return li;
+}
+
+// A tap on an item: in the day's pay, its form opens there; in the month's
+// list, the calendar goes to its day and the form opens in the day's pay
+function edit(item, where) {
+  const day = item.kind === 'trip' && item.trip ? item.trip.start : item.date;
+  if (where === 'list' && day && goTo) {
+    editing = { key: item.id, scope: 'day', kind: item.kind, item, date: day };
+    status = '';
+    goTo(day);
+    return;
+  }
+  openForm({ key: item.id, scope: where, kind: item.kind, item, date: where === 'day' ? date : day });
+}
+
+function setUnits(which) {
+  try {
+    localStorage.setItem(UNITS, which);
+  } catch {}
+  draw();
 }
 
 function openForm(what) {
   editing = what;
   status = '';
   draw();
-  const first = el.querySelector('.pay-form input');
+  const first = (what.scope === 'day' ? dayEl : el).querySelector('.pay-form input');
   if (first) first.focus();
 }
 
@@ -319,10 +389,11 @@ function premiumPicker(value) {
 function form(what) {
   const f = h('form', { class: 'pay-form', autocomplete: 'off' });
   const errors = h('p', { class: 'wrong', hidden: true });
-  const buttons = (extra) => h('div', { class: 'row' },
+  const close = () => { editing = null; draw(); };
+  const buttons = extra => h('div', { class: 'row' },
     h('button', { class: 'go', type: 'submit' }, what.kind === 'whatif' ? 'Keep on this phone' : 'Save'),
     extra || null,
-    h('button', { class: 'chip', type: 'button', onclick: () => { editing = null; draw(); } }, 'Cancel'));
+    h('button', { class: 'chip', type: 'button', onclick: close }, 'Cancel'));
   const fail = text => { errors.textContent = text; errors.hidden = false; };
   const read = name => f.elements[name] ? f.elements[name].value.trim() : '';
   const hours = (name, label, required) => {
@@ -337,7 +408,7 @@ function form(what) {
     return Number(t);
   };
 
-  if (what.where === 'threshold') {
+  if (what.key === 'threshold') {
     const t = thresholdFor(entries, month);
     f.append(field(`PPE threshold for ${monthName(month)}`, 'threshold', t.from ? '' : t.value, num(t.value)), errors, buttons());
     f.onsubmit = e => {
@@ -351,13 +422,16 @@ function form(what) {
   }
 
   const item = what.item || {};
-  const premium = premiumPicker(item.premium);
-  const labelled = what.kind !== 'trip';
-  if (labelled) f.append(field('What', 'label', item.label === 'Line' ? '' : (item.line || {}).label || '',
-                               what.kind === 'whatif' ? 'M0123 pickup?' : 'VCN, sick, HSM/SORT, delay…', 'text'));
+  const isTrip = what.kind === 'trip' || what.kind === 'carry';
+  const e = isTrip ? item.e || {} : {};
+  const premium = premiumPicker(isTrip ? e.premium : item.premium);
+  if (!isTrip) {
+    f.append(field('What', 'label', (item.line || {}).label || '',
+                   what.kind === 'whatif' ? 'M0123 pickup?' : 'TRP, VCN, sick, HSM/SORT, delay…', 'text'));
+  }
   if (what.kind === 'line' || what.kind === 'extra') {
     const kinds = h('div', { class: 'seg pay-kind' });
-    let kind = what.kind === 'extra' ? 'extra' : 'line';
+    let kind = what.kind;
     const paintKinds = () => kinds.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.k === kind)));
     kinds.append(
       h('button', { type: 'button', 'data-k': 'line', onclick: () => { kind = 'line'; paintKinds(); } }, 'Credit'),
@@ -366,19 +440,29 @@ function form(what) {
     f.append(kinds);
     f.kind = () => kind;
   }
-  f.append(field('Credit (hours)', 'credit', item.whole ?? (item.entered ? hhmm(item.credit) : ''), '23.08 or 23:05'));
+  const trip = item.trip || {};
+  const est = isTrip && !item.entered ? item.est : null;
+  f.append(field(isTrip ? `${trip.trip || item.label} credit (hours, whole trip)` : 'Credit (hours)', 'credit',
+                 isTrip ? (e.credit != null ? hrs(e.credit) : est ? hrs(est.credit) : '') : item.entered ? hrs(item.credit) : '',
+                 '23:05 or 23.08'));
+  if (est) {
+    f.append(h('p', { class: 'sub', text: est.block == null ? `Estimated: ${hrs(est.credit)} (${est.how}). Save to keep it, or type the real credit.`
+      : `Estimated: ${hrs(est.credit)}, the most of block time ${hrs(est.block)}, ${hrs(est.minimum)} at the daily minimum, `
+        + `and time away ÷ 3.5 ${hrs(est.tafb)}. Save to keep it, or type the real credit.` }));
+  }
   f.append(premium);
-  f.append(field('Per diem ($)', 'per_diem', item.perDiem || '', '0'));
-  f.append(field('Days', 'days', item.days ?? '', 'for credit per day'));
-  if (what.kind === 'trip' && ((item.trip || {}).crosses || item.carry)) {
-    f.append(field(`Of that, flown in ${monthName(nextMonth(month), 'short')} (hours)`, 'carry', item.carry ? hhmm(item.carry) : '', 'counted next month'));
+  f.append(field('Per diem ($)', 'per_diem', isTrip ? e.per_diem || '' : item.perDiem || '', '0'));
+  if (!isTrip) f.append(field('Days', 'days', item.days ?? '', 'for credit per day'));
+  if (isTrip && trip.crosses) {
+    const into = shortMonth(nextMonth(trip.start.slice(0, 7)));
+    f.append(h('p', { class: 'sub', text: `Runs into ${into}: ${trip.days_here} of ${trip.days} days are paid in `
+      + `${shortMonth(trip.start.slice(0, 7))}, the rest in ${into} at straight time; any premium is all paid in ${shortMonth(trip.start.slice(0, 7))}.` }));
   }
   f.append(errors);
-  const removable = what.where !== 'new' && (what.kind !== 'trip' || item.entered);
-  f.append(buttons(removable ? h('button', { class: 'chip', type: 'button', onclick: () => remove(what) },
-    what.kind === 'trip' ? 'Clear' : 'Delete') : null));
-  f.onsubmit = e => {
-    e.preventDefault();
+  const removable = what.key !== 'new' && (!isTrip || item.entered);
+  f.append(buttons(removable ? h('button', { class: 'chip', type: 'button', onclick: () => remove(what) }, isTrip ? 'Clear' : 'Delete') : null));
+  f.onsubmit = ev => {
+    ev.preventDefault();
     try {
       const credit = hours('credit', 'Credit', true);
       const entry = { credit: Math.round(credit * 10000) / 10000 };
@@ -386,19 +470,15 @@ function form(what) {
       if (pct) entry.premium = pct;
       const pd = amount('per_diem', 'Per diem');
       if (pd) entry.per_diem = pd;
-      const days = amount('days', 'Days');
-      if (days != null) entry.days = days;
-      if (f.elements.carry) {
-        const carry = hours('carry', 'Flown next month', false);
-        if (carry) {
-          if (carry > credit) throw new Error('The part flown next month is more than the whole trip');
-          entry.carry = Math.round(carry * 10000) / 10000;
-        }
+      if (!isTrip) {
+        const days = amount('days', 'Days');
+        if (days != null) entry.days = days;
       }
       if (what.kind === 'whatif') {
         const all = savedWhatIfs();
-        const list = (all[month] || []).filter(w => w.id !== what.where);
-        list.push({ ...entry, id: what.where === 'new' ? `w${Date.now()}` : what.where, label: read('label') || 'What if' });
+        const list = (all[month] || []).filter(w => w.id !== what.key);
+        list.push({ ...entry, id: what.key === 'new' ? `w${Date.now()}` : what.key, label: read('label') || 'What if',
+                    date: what.key === 'new' ? what.date : (item.line || {}).date || null });
         all[month] = list;
         keepWhatIfs(all);
         editing = null;
@@ -406,11 +486,12 @@ function form(what) {
         draw();
         return;
       }
-      if (what.kind === 'trip') {
-        save(all => { const m = monthEntry(all, month); m.trips = m.trips || {}; m.trips[what.where] = entry; });
+      if (isTrip) {
+        save(all => { const m = monthEntry(all, item.entryMonth); m.trips = m.trips || {}; m.trips[item.entryId] = entry; });
         return;
       }
-      const line = { ...entry, id: what.where === 'new' ? `l${Date.now()}` : what.where, label: read('label') || 'Line', kind: f.kind() };
+      const line = { ...entry, id: what.key === 'new' ? `l${Date.now()}` : what.key, label: read('label') || 'Line',
+                     kind: f.kind ? f.kind() : 'line', date: what.key === 'new' ? what.date : (item.line || {}).date || null };
       save(all => {
         const m = monthEntry(all, month);
         m.lines = (m.lines || []).filter(l => l.id !== line.id);
@@ -424,29 +505,33 @@ function form(what) {
 function remove(what) {
   if (what.kind === 'whatif') {
     const all = savedWhatIfs();
-    all[month] = (all[month] || []).filter(w => w.id !== what.where);
+    all[month] = (all[month] || []).filter(w => w.id !== what.key);
     keepWhatIfs(all);
     editing = null;
     draw();
     return;
   }
+  const item = what.item || {};
   save(all => {
-    const m = monthEntry(all, month);
-    if (what.kind === 'trip') delete (m.trips || {})[what.where];
-    else m.lines = (m.lines || []).filter(l => l.id !== what.where);
-  }, what.kind === 'trip' ? 'Cleared' : 'Deleted');
+    if (what.kind === 'trip' || what.kind === 'carry') delete (monthEntry(all, item.entryMonth).trips || {})[item.entryId];
+    else {
+      const m = monthEntry(all, month);
+      m.lines = (m.lines || []).filter(l => l.id !== what.key);
+    }
+  }, what.kind === 'trip' || what.kind === 'carry' ? 'Cleared' : 'Deleted');
 }
 
 // ── The year ────────────────────────────────────────────────────────────────
 function years() {
-  const all = new Set([today().year, ...months().map(m => Number(m.slice(0, 4))),
+  const all = new Set([Number(thisMonth().slice(0, 4)), Number(month.slice(0, 4)),
+                       ...Object.keys(pay.trips || {}).map(m => Number(m.slice(0, 4))),
                        ...Object.keys(entries.history || {}).map(m => Number(m.slice(0, 4)))]);
   return [...all].sort();
 }
 
 function yearSection() {
   const list = years();
-  if (!list.includes(year)) year = today().year;
+  if (!year || !list.includes(year)) year = Number(month.slice(0, 4));
   const at = list.indexOf(year);
   const rows = yearRows(year, pay, entries);
   const t = yearTotals(year, rows, entries);
@@ -455,18 +540,18 @@ function yearSection() {
     h('tbody', {}, rows.map(r => {
       const tr = h('tr', { class: `${r.tracked ? 'tracked' : ''}${r.month === month ? ' here' : ''}` },
         h('td', { text: shortMonth(r.month) }),
-        h('td', { text: r.credit == null ? '' : num(r.credit, 1) }),
+        h('td', { text: r.credit == null ? '' : hrs(r.credit) }),
         h('td', { text: r.pay == null ? '' : money(r.pay) }),
         h('td', { text: r.daysOff ?? (r.daysWorked != null ? `${r.daysWorked}w` : '') }),
         h('td', { text: r.nights ?? '' }),
-        h('td', { text: r.tafh == null ? '' : hhmm(r.tafh) }));
-      if (r.tracked) tr.addEventListener('click', () => { month = r.month; editing = null; draw(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
-      else if (canEdit()) tr.addEventListener('click', () => { editing = { where: `history:${r.month}`, month: r.month }; draw(); });
+        h('td', { text: r.tafh == null ? '' : hrs(r.tafh) }));
+      if (r.tracked && goTo) tr.addEventListener('click', () => goTo(`${r.month}-01`));
+      else if (!r.tracked && canEdit()) tr.addEventListener('click', () => openForm({ key: `history:${r.month}`, scope: 'list', month: r.month }));
       return tr;
     })),
-    h('tfoot', {}, h('tr', {}, h('td', { text: 'Avg' }), h('td', { text: num(t.creditAvg, 1) }),
+    h('tfoot', {}, h('tr', {}, h('td', { text: 'Avg' }), h('td', { text: t.creditAvg == null ? '' : hrs(t.creditAvg) }),
       h('td', { text: money(t.months ? t.pay / t.months : null) }), h('td', { text: num(t.daysOffAvg, 1) }),
-      h('td', { text: num(t.nightsAvg, 1) }), h('td', { text: t.tafhAvg == null ? '' : hhmm(t.tafhAvg) }))));
+      h('td', { text: num(t.nightsAvg, 1) }), h('td', { text: t.tafhAvg == null ? '' : hrs(t.tafhAvg) }))));
   const box = h('section', { class: 'pay-yearbox' },
     h('div', { class: 'cal-head' },
       h('button', { class: 'step', type: 'button', 'aria-label': 'Year before', disabled: at <= 0,
@@ -480,14 +565,14 @@ function yearSection() {
       stat(t.perDiem == null ? '–' : money(t.perDiem), 'Per diem'),
       stat(money(t.bonus), 'Bonus check (est.)')),
     h('div', { class: 'stats' },
-      stat(num(t.credit, 0), 'Credit'),
+      stat(hrs(t.credit), 'Credit'),
       stat(String(t.daysOff || '–'), 'Days off'),
       stat(String(t.nights || '–'), 'Nights away'),
-      stat(t.tafh == null ? '–' : hhmm(t.tafh), 'Time away')),
+      stat(t.tafh == null ? '–' : hrs(t.tafh), 'Time away')),
     h('div', { class: 'pay-scroll' }, table),
     h('p', { class: 'sub', text: canEdit() ? 'Tap a month to open it (earlier months, from your spreadsheet: to correct them).'
                                             : 'Tap a month to open it.' }));
-  if (editing && String(editing.where).startsWith('history:') && Number(editing.month.slice(0, 4)) === year) {
+  if (editing && String(editing.key).startsWith('history:') && Number(editing.month.slice(0, 4)) === year) {
     box.append(historyForm(editing.month));
   }
   return box;
@@ -497,7 +582,7 @@ function historyForm(m) {
   const now = (entries.history || {})[m] || {};
   const f = h('form', { class: 'pay-form', autocomplete: 'off' },
     h('p', {}, h('b', { text: `${monthName(m)} (from your spreadsheet)` })),
-    field('Credit (straight hours)', 'credit', now.credit ?? '', ''),
+    field('Credit (straight hours)', 'credit', now.credit != null ? hrs(now.credit) : '', ''),
     field('Gross pay ($)', 'pay', now.pay ?? '', 'credit × rate if blank'),
     field('Days off', 'days_off', now.days_off ?? '', ''),
     field('Nights away', 'nights', now.nights ?? '', ''),
@@ -523,22 +608,23 @@ function historyForm(m) {
 // ── Goal, sick calls, settings ──────────────────────────────────────────────
 function goalSection() {
   const goal = Number((entries.goals || {})[String(year)]) || null;
-  const now = today();
-  const from = year === now.year ? now.month : year < now.year ? `${year + 1}-01` : `${year}-01`;
+  const now = thisMonth();
+  const nowYear = Number(now.slice(0, 4));
+  const from = year === nowYear ? now : year < nowYear ? `${year + 1}-01` : `${year}-01`;
   const plan = goalPlan(year, goal, yearRows(year, pay, entries), entries, from);
   const box = h('section', {}, h('h2', { text: `${year} goal` }));
   if (plan) {
     const left = plan.remaining <= 0 ? 'Goal reached.'
-      : !plan.monthsLeft ? `Short by ${num(plan.remaining, 0)} hours.`
-      : `Left: ${num(plan.remaining, 0)} — ${num(plan.perMonth, 1)} a month over the ${plan.monthsLeft} month${plan.monthsLeft > 1 ? 's' : ''} left.`;
+      : !plan.monthsLeft ? `Short by ${hrs(plan.remaining)} hours.`
+      : `Left: ${hrs(plan.remaining)} — ${hrs(plan.perMonth)} a month over the ${plan.monthsLeft} month${plan.monthsLeft > 1 ? 's' : ''} left.`;
     box.append(h('p', { class: 'pay-line' },
       `${money(plan.goal)} (with the ${Math.round(((entries.settings || {}).retirement ?? 0.15) * 100)}%) takes `
-      + `${num(plan.needed, 0)} credit hours at $${num(plan.rate)}/hr. In so far: ${num(plan.credited, 0)}. ${left}`));
+      + `${hrs(plan.needed)} credit hours at $${num(plan.rate)}/hr. In so far: ${hrs(plan.credited)}. ${left}`));
   } else {
     box.append(h('p', { class: 'sub', text: 'No goal set for this year.' }));
   }
   if (canEdit()) {
-    if (editing && editing.where === 'goal') {
+    if (editing && editing.key === 'goal') {
       const f = h('form', { class: 'pay-form', autocomplete: 'off' }, field(`Goal for ${year} ($)`, 'goal', goal || '', '500000'),
         h('div', { class: 'row' }, h('button', { class: 'go', type: 'submit' }, 'Save'),
           h('button', { class: 'chip', type: 'button', onclick: () => { editing = null; draw(); } }, 'Cancel')));
@@ -549,7 +635,8 @@ function goalSection() {
       };
       box.append(f);
     } else {
-      box.append(h('button', { class: 'link', type: 'button', onclick: () => openForm({ where: 'goal' }) }, goal ? 'Change the goal' : 'Set a goal'));
+      box.append(h('button', { class: 'link', type: 'button', onclick: () => openForm({ key: 'goal', scope: 'list' }) },
+        goal ? 'Change the goal' : 'Set a goal'));
     }
   }
   return box;
@@ -564,9 +651,9 @@ function sickSection() {
     canEdit() ? h('button', { class: 'link', type: 'button', 'aria-label': 'Delete',
       onclick: () => save(x => { x.sick = (x.sick || []).filter((_, j) => j !== s.i); }, 'Deleted') }, ' ×') : null))));
   if (canEdit()) {
-    if (editing && editing.where === 'sick') {
+    if (editing && editing.key === 'sick') {
       const f = h('form', { class: 'pay-form', autocomplete: 'off' },
-        h('label', { class: 'pay-field' }, h('span', { text: 'Month' }), h('input', { name: 'month', type: 'month', value: today().month })),
+        h('label', { class: 'pay-field' }, h('span', { text: 'Month' }), h('input', { name: 'month', type: 'month', value: thisMonth() })),
         field('Note', 'note', '', 'why (optional)', 'text'),
         h('div', { class: 'row' }, h('button', { class: 'go', type: 'submit' }, 'Add'),
           h('button', { class: 'chip', type: 'button', onclick: () => { editing = null; draw(); } }, 'Cancel')));
@@ -578,7 +665,7 @@ function sickSection() {
       };
       box.append(f);
     } else {
-      box.append(h('button', { class: 'link', type: 'button', onclick: () => openForm({ where: 'sick' }) }, '+ Add a sick call'));
+      box.append(h('button', { class: 'link', type: 'button', onclick: () => openForm({ key: 'sick', scope: 'list' }) }, '+ Add a sick call'));
     }
   }
   return box;
@@ -588,7 +675,7 @@ function settingsSection() {
   const s = entries.settings || {};
   const pct = v => v == null ? '' : String(Math.round(v * 1000) / 10);
   const f = h('form', { class: 'pay-form', autocomplete: 'off' },
-    h('p', { class: 'sub', text: `Pay rate now: $${num(rateFor(s, month))}/hr. Rates (month it starts: rate), one a line:` }),
+    h('p', { class: 'sub', text: `Pay rate now: $${num(rateFor(s, month))}/hr. Rates (the month each starts: rate), one a line:` }),
     h('textarea', { name: 'rates', rows: 3 }, (s.rates || []).map(r => `${r.from}: ${r.rate}`).join('\n')),
     field('Take-home, of gross (%)', 'take_home', pct(s.take_home)),
     field('Each paycheck\'s take-home (%)', 'check_take_home', pct(s.check_take_home)),
@@ -597,6 +684,11 @@ function settingsSection() {
     field('Retirement on top (%)', 'retirement', pct(s.retirement)),
     field('Bonus check on pay above ($)', 'bonus_over', s.bonus_over),
     field('Trapped premium paid at (%)', 'trapped_rate', s.trapped_rate),
+    h('p', { class: 'sub', text: 'Credit estimates (until you type the real credit):' }),
+    field('Minimum a day (hours)', 'min_day', hrs(s.min_day ?? ESTIMATE.min_day)),
+    field('Time away from base divided by', 'tafb_divisor', s.tafb_divisor ?? ESTIMATE.tafb_divisor),
+    field('A reserve day pays (hours)', 'reserve_day', hrs(s.reserve_day ?? ESTIMATE.reserve_day)),
+    field('Deadheads count at (%)', 'deadhead_pct', s.deadhead_pct ?? ESTIMATE.deadhead_pct),
     field('First month worked out here (YYYY-MM)', 'track_from', s.track_from, '', 'text'));
   const errors = h('p', { class: 'wrong', hidden: true });
   f.append(errors, h('button', { class: 'go', type: 'submit' }, 'Save settings'));
@@ -613,16 +705,23 @@ function settingsSection() {
         if (Number.isNaN(v)) throw new Error(`${name.replace(/_/g, ' ')}: a number`);
         return v;
       };
+      const hoursOf = name => {
+        const v = parseHours(f.elements[name].value);
+        if (v == null || Number.isNaN(v)) throw new Error(`${name.replace(/_/g, ' ')}: hours, like 5:00`);
+        return v;
+      };
       const tf = f.elements.track_from.value.trim();
       if (!/^\d{4}-\d{2}$/.test(tf)) throw new Error('First month: like 2026-12');
       const next = { ...s, rates, take_home: n('take_home') / 100, check_take_home: n('check_take_home') / 100,
                      advance_hours: n('advance_hours'), expenses: n('expenses'), retirement: n('retirement') / 100,
-                     bonus_over: n('bonus_over'), trapped_rate: n('trapped_rate'), track_from: tf };
+                     bonus_over: n('bonus_over'), trapped_rate: n('trapped_rate'), track_from: tf,
+                     min_day: hoursOf('min_day'), tafb_divisor: n('tafb_divisor'), reserve_day: hoursOf('reserve_day'),
+                     deadhead_pct: n('deadhead_pct') };
       save(all => { all.settings = next; }, 'Settings saved');
     } catch (err) {
       errors.textContent = err.message;
       errors.hidden = false;
     }
   };
-  return h('details', { class: 'pay-settings' }, h('summary', { text: 'Settings' }), f);
+  return h('details', { class: 'pay-settings' }, h('summary', { text: 'Pay settings' }), f);
 }
