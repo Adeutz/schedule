@@ -84,10 +84,13 @@ function element(tag, text) {
 // Everything on screen, from what's been opened
 function render() {
   const draft = mine && mine.draft;
-  const drafting = Boolean(draft && draft.page && seeing === 'draft');
+  // Pay is there on both phones, a draft waiting or not (pay isn't part of the draft)
+  const paying = view === 'pay' && Boolean(payData);
+  const drafting = Boolean(draft && draft.page && seeing === 'draft') && !paying;
   data = drafting ? draft.page : her;
   $('mine').hidden = !mine;
   if (mine) minePanel(draft, drafting);
+  if (paying) for (const id of ['see-draft', 'see-hers']) $(id).setAttribute('aria-pressed', 'false');
   if (!data) {
     // His phone with no page of hers to show yet, and no draft drawn
     $('title').textContent = 'Schedule';
@@ -98,11 +101,10 @@ function render() {
   }
   for (const id of ['updated-line', 'zoom']) $(id).hidden = false;
   // Weeks (the picture), the month view when this schedule has one, or Pay
-  const paying = view === 'pay' && Boolean(payData) && !drafting;
   const monthly = Boolean(data.cells) && view === 'month';
   $('views').hidden = !data.cells && !payData;
   $('view-month').hidden = !data.cells;
-  $('view-pay').hidden = !payData || drafting;
+  $('view-pay').hidden = !payData;
   $('view-weeks').setAttribute('aria-pressed', String(!monthly && !paying));
   $('view-month').setAttribute('aria-pressed', String(monthly));
   $('view-pay').setAttribute('aria-pressed', String(paying));
@@ -541,12 +543,15 @@ $('mine-note').addEventListener('click', () => ask(
   $('mine-note').parentElement, `A note for ${mine.wife}, in her email as you type it`,
   'Your words', text => `note: ${text}`));
 $('ask-cancel').addEventListener('click', closeAsk);
+// The draft, or what she has: from Pay, back to the picture of it
 $('see-draft').addEventListener('click', () => {
   seeing = 'draft';
+  if (view === 'pay') view = 'weeks';
   render();
 });
 $('see-hers').addEventListener('click', () => {
   seeing = 'hers';
+  if (view === 'pay') view = 'weeks';
   render();
 });
 // Hers: an email to him, about the day showing or the schedule
