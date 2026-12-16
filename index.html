@@ -258,6 +258,22 @@
   .pay-year tfoot td { font-weight: 600; border-top: 2px solid var(--line); }
   .pay-sick { font-size: 14px; }
   .pay-sick .link { padding: 0 6px; font-size: 15px; }
+  .pay-history { margin-top: 8px; font-size: 14px; }
+  .pay-history summary { color: var(--accent); cursor: pointer; }
+  .sick-year { margin: 10px 0 2px; }
+  .pay-sum {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin-top: 10px;
+    font-size: 15px; font-variant-numeric: tabular-nums;
+  }
+  .sum-title { text-align: center; font-weight: 700; margin: 0 0 6px; }
+  .sum-row { display: grid; grid-template-columns: 1fr auto; gap: 10px; padding: 3px 0; align-items: baseline; }
+  .sum-row.three, .sum-row.sum-head { grid-template-columns: 1fr 6.2em 6.2em; }
+  .sum-head { color: var(--muted); font-size: 12px; padding-top: 0; }
+  .sum-v { text-align: right; white-space: nowrap; }
+  .sum-row.total { font-weight: 700; border-top: 1.5px solid var(--ink); margin-top: 4px; padding-top: 6px; }
+  .sum-row.gross { color: var(--muted); }
+  .pay-sum .sub { margin: 6px 0 0; font-size: 12.5px; }
+  .pay-sum .link { padding: 0 0 0 4px; font-size: 13px; }
   .pay-settings { margin-top: 22px; }
   .pay-settings summary { color: var(--accent); cursor: pointer; }
   .pay-status { margin-top: 16px; }
