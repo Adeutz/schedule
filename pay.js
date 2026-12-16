@@ -419,3 +419,102 @@ export function goalPlan(year, goal, rows, entries, month) {
   return { goal, rate, needed, credited, remaining: needed - credited, monthsLeft,
            perMonth: monthsLeft ? Math.max(0, needed - credited) / monthsLeft : null };
 }
+
+
+// ── Taxes: each check's net, worked out (Alex, Dec 16), beside his 58% ─────
+// Federal: IRS Publication 15-T (2027), Worksheet 1A, the Annual Percentage
+// Method tables for a 2020-or-later W-4, married filing jointly: rows [at
+// least, tentative amount, percentage of the excess]. Minnesota: its 2027
+// withholding computer formula, $5,500 an allowance, married chart rows
+// [over, add, percentage of the excess]. A check counts in the year it's
+// paid; 2026's checks use the 2027 tables with 2026's limits (approximate).
+const FED_2027_MFJ = [[0, 0, 0], [20300, 0, 0.10], [45900, 2560, 0.12], [124350, 11974, 0.22], [238550, 37098, 0.24],
+                      [436950, 84714, 0.32], [549400, 120698, 0.35], [813950, 213290.5, 0.37]];
+const FED_2027_MFJ_STEP2 = [[0, 0, 0], [16600, 0, 0.10], [29400, 1280, 0.12], [68625, 5987, 0.22], [125725, 18549, 0.24],
+                            [224925, 42357, 0.32], [281150, 60349, 0.35], [413425, 106645.25, 0.37]];
+const MN_2027_MARRIED = [[15100, 0, 0.0535], [65380, 2689.98, 0.068], [214850, 12853.94, 0.0785], [363990, 24561.43, 0.0985]];
+export const TAX_YEARS = {
+  2027: { fed: FED_2027_MFJ, fedStep2: FED_2027_MFJ_STEP2, fedAdjust: 12900, mn: MN_2027_MARRIED, mnAllowance: 5500,
+          ssBase: 192300, k401: 25500 },
+  2026: { fed: FED_2027_MFJ, fedStep2: FED_2027_MFJ_STEP2, fedAdjust: 12900, mn: MN_2027_MARRIED, mnAllowance: 5500,
+          ssBase: 184500, k401: 24500, approximate: true },
+};
+const PERIODS = 24;                       // paid twice a month
+const MEDICARE_EXTRA_OVER = 200000;       // the employer withholds 0.9% more on wages past this in a year
+
+function bracket(rows, x) {
+  if (x < rows[0][0]) return 0;
+  let row = rows[0];
+  for (const r of rows) if (x >= r[0]) row = r;
+  return row[1] + (x - row[0]) * row[2];
+}
+
+export const TAX_DEFAULTS = { step2: false, step3: 0, step4a: 0, step4b: 0, step4c: 0, mn_allowances: 0,
+                              pretax: 600, after_tax: 0, k401: [{ from: '2027-01', pct: 30 }] };
+
+// One check: what comes out of it and its net (per diem not included)
+export function checkTaxes(gross, paidOn, ytd, tax) {
+  const year = Number(paidOn.slice(0, 4));
+  const T = TAX_YEARS[year] || TAX_YEARS[2027];
+  const t = { ...TAX_DEFAULTS, ...(tax || {}) };
+  const rates = [...(t.k401 || [])].sort((a, b) => a.from.localeCompare(b.from));
+  let pct = 0;
+  for (const r of rates) if (r.from <= paidOn.slice(0, 7)) pct = r.pct;
+  const k401 = Math.max(0, Math.min(gross * pct / 100, T.k401 - ytd.k401));
+  const pretax = Math.min(t.pretax || 0, Math.max(0, gross - k401));
+  const fica = Math.max(0, gross - pretax);                 // pre-tax benefits (a cafeteria plan, the HSA) aren't FICA wages; the 401(k) is
+  const wages = Math.max(0, gross - k401 - pretax);         // federal and Minnesota taxable wages
+  const annual = Math.max(0, wages * PERIODS + (t.step4a || 0) - (t.step4b || 0) - (t.step2 ? 0 : T.fedAdjust));
+  const fed = gross > 0 ? Math.max(0, bracket(t.step2 ? T.fedStep2 : T.fed, annual) / PERIODS - (t.step3 || 0) / PERIODS) + (t.step4c || 0) : 0;
+  const ss = 0.062 * Math.max(0, Math.min(fica, T.ssBase - ytd.fica));
+  const over = Math.max(0, Math.min(fica, ytd.fica + fica - MEDICARE_EXTRA_OVER));
+  const medicare = 0.0145 * fica + 0.009 * over;
+  const mnAnnual = Math.max(0, wages * PERIODS - (t.mn_allowances || 0) * T.mnAllowance);
+  const mn = bracket(T.mn, mnAnnual) / PERIODS;
+  const afterTax = gross > 0 ? t.after_tax || 0 : 0;
+  const net = gross - k401 - pretax - fed - ss - medicare - mn - afterTax;
+  return { year, gross, k401, pretax, fed, ss, medicare, mn, afterTax, net, approximate: Boolean(T.approximate) };
+}
+
+// A month's gross on each check: worked out here for months tracked (or as
+// given, for a what-if), else from his spreadsheet's months
+function monthChecks(m, pay, entries, override) {
+  if (override && override.month === m) return override;
+  const settings = entries.settings || {};
+  if (m >= (settings.track_from || '9999-99')) {
+    const p = monthPay(m, monthItems(m, pay, entries), entries);
+    return { small: p.checks.small.gross, big: p.checks.big.gross };
+  }
+  const h = (entries.history || {})[m];
+  if (!h) return { small: 0, big: 0 };
+  const gross = h.pay ?? (h.credit || 0) * rateFor(settings, m);
+  const small = Math.min(gross, (settings.advance_hours ?? 37.5) * rateFor(settings, m));
+  return { small, big: gross - small };
+}
+
+// The month's two checks, taxes worked out with the year to date before
+// each (every check paid that year before it: the small one on the 22nd,
+// the big one on the 7th of the next month). override: {month, small, big}
+export function taxedChecks(month, pay, entries, override) {
+  const tax = (entries.settings || {}).tax;
+  const checks = [];
+  let m = `${Number(month.slice(0, 4)) - 1}-01`;
+  while (m <= month) {
+    const g = monthChecks(m, pay, entries, override);
+    checks.push({ paid: `${m}-22`, gross: g.small, month: m, kind: 'small' },
+                { paid: `${nextMonth(m)}-07`, gross: g.big, month: m, kind: 'big' });
+    m = nextMonth(m);
+  }
+  checks.sort((a, b) => a.paid.localeCompare(b.paid));
+  const ytd = {};
+  const out = {};
+  for (const c of checks) {
+    const year = c.paid.slice(0, 4);
+    const so = ytd[year] || (ytd[year] = { fica: 0, k401: 0 });
+    const taxed = checkTaxes(c.gross, c.paid, so, tax);
+    so.fica += Math.max(0, taxed.gross - taxed.pretax);
+    so.k401 += taxed.k401;
+    if (c.month === month) out[c.kind] = { ...taxed, paid: c.paid };
+  }
+  return out;
+}
