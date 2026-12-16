@@ -302,7 +302,7 @@ function taxDetails(taxed) {
     out('Social Security', 'ss'),
     out('Medicare', 'medicare'),
     out('Minnesota', 'mn'),
-    t.after_tax ? out('After-tax deductions', 'afterTax') : null,
+    t.after_tax || t.dues_pct ? out('Union dues, after tax', 'afterTax') : null,
     line('Net (before per diem)', money(taxed.small.net), money(taxed.big.net)),
     h('p', { class: 'sub', text: 'Married filing jointly, IRS Publication 15-T (2027) and Minnesota\'s 2027 withholding formula, '
       + 'counting the year to date (Social Security stops at the wage base, the 401(k) at its limit). '
@@ -978,7 +978,8 @@ function settingsSection() {
     field('W-4 Step 4(c): extra withholding ($ a check)', 'tax_step4c', tax.step4c || ''),
     field('W-4MN allowances', 'tax_mn_allowances', tax.mn_allowances || 0),
     field('Pre-tax benefits ($ a check: health, dental, HSA…)', 'tax_pretax', tax.pretax ?? 600),
-    field('After-tax deductions ($ a check: union dues…)', 'tax_after_tax', tax.after_tax || ''),
+    field('Union dues, after tax (% of gross: ALPA 1.95)', 'tax_dues_pct', tax.dues_pct || ''),
+    field('Other after-tax deductions ($ a check)', 'tax_after_tax', tax.after_tax || ''),
     h('p', { class: 'sub', text: '401(k) pre-tax % (the month it starts: %), one a line:' }),
     h('textarea', { name: 'tax_k401', rows: 2 }, (tax.k401 || []).map(r => `${r.from}: ${r.pct}`).join('\n')));
   const errors = h('p', { class: 'wrong', hidden: true });
@@ -1012,7 +1013,7 @@ function settingsSection() {
         if (Number.isNaN(v)) throw new Error(`${name.replace('tax_', '').replace(/_/g, ' ')}: a number`); return v; };
       const taxNext = { step2: f.elements.tax_step2.checked, step3: money0('tax_step3'), step4a: money0('tax_step4a'),
                         step4b: money0('tax_step4b'), step4c: money0('tax_step4c'), mn_allowances: money0('tax_mn_allowances'),
-                        pretax: money0('tax_pretax'), after_tax: money0('tax_after_tax'), k401 };
+                        pretax: money0('tax_pretax'), after_tax: money0('tax_after_tax'), dues_pct: money0('tax_dues_pct'), k401 };
       const next = { ...s, rates, take_home: n('take_home') / 100, tax: taxNext,
                      advance_hours: n('advance_hours'), expenses: n('expenses'), retirement: n('retirement') / 100,
                      bonus_over: n('bonus_over'), trapped_rate: n('trapped_rate'), track_from: tf,
