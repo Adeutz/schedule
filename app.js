@@ -3,20 +3,24 @@
 //
 // Her code opens data.json: what she was last sent. His own code opens
 // draft.json: the draft waiting for him (her code can't open it), with
-// buttons that write his reply to the draft in Mail — the notifier reads it
-// as if he'd answered the draft email. It also holds her key, so his phone
-// shows her page too.
+// buttons that answer it. With the page's token (his view's 'pay'), an
+// answer goes straight to the page's repo (replies.json, encrypted with his
+// code) and the notifier acts on it within minutes, no email (his choice,
+// Dec 16); without it, the buttons write the reply in Mail as before. It
+// also holds her key, so his phone shows her page too.
 //
-// Pay (pay.json, with her key: both see it) is a third view, beside Weeks and
-// Month — see payview.js.
-import { words, fromBase64, toBase64, keyFor, open } from './crypto.js';
+// Pay (pay.json, with her key: both see it) is in the Month view: the day
+// picked shows what it pays, and the month's pay comes below it — see
+// payview.js.
+import { words, fromBase64, toBase64, keyFor, open, seal } from './crypto.js';
+import { update } from './github.js';
 import { dayAt, isoDate, firstPick, monthDays, monthsOf } from './days.js';
 import { mailto, dayButtons } from './reply.js';
-import { showPay, reloadPay } from './payview.js';
+import { showPay, payFocus, hidePay, reloadPay } from './payview.js';
 
 const KEY = 'schedule-key';             // {salt, key}: her code's key, on this phone only
 const HIS_KEY = 'schedule-draft-key';   // {salt, key}: his code's key, on his phone only
-const VIEW = 'schedule-view';           // 'weeks', 'month' or 'pay': how this phone last looked
+const VIEW = 'schedule-view';           // 'weeks' or 'month': how this phone last looked
 const TRY_AT = 6;                       // digits typed: try the code without waiting for Open
 const $ = id => document.getElementById(id);
 let box = null;                 // data.json as last fetched, still encrypted
@@ -33,6 +37,7 @@ let boxes = [];
 let picked = null;              // the day whose details are showing
 let data = null;                // what's on screen
 let doneFor;                    // the draft his last reply answered (null: none waited)
+let newsTimer = null;           // after an answer from the page: looking for what it made
 let view = 'weeks';             // the picture of the weeks, or the month view
 let month = null;               // '2026-12': the month the month view shows
 
@@ -84,13 +89,10 @@ function element(tag, text) {
 // Everything on screen, from what's been opened
 function render() {
   const draft = mine && mine.draft;
-  // Pay is there on both phones, a draft waiting or not (pay isn't part of the draft)
-  const paying = view === 'pay' && Boolean(payData);
-  const drafting = Boolean(draft && draft.page && seeing === 'draft') && !paying;
+  const drafting = Boolean(draft && draft.page && seeing === 'draft');
   data = drafting ? draft.page : her;
   $('mine').hidden = !mine;
   if (mine) minePanel(draft, drafting);
-  if (paying) for (const id of ['see-draft', 'see-hers']) $(id).setAttribute('aria-pressed', 'false');
   if (!data) {
     // His phone with no page of hers to show yet, and no draft drawn
     $('title').textContent = 'Schedule';
@@ -100,27 +102,20 @@ function render() {
     return;
   }
   for (const id of ['updated-line', 'zoom']) $(id).hidden = false;
-  // Weeks (the picture), the month view when this schedule has one, or Pay
+  // Weeks (the picture), or the month view when this schedule has one (with pay)
   const monthly = Boolean(data.cells) && view === 'month';
-  $('views').hidden = !data.cells && !payData;
-  $('view-month').hidden = !data.cells;
-  $('view-pay').hidden = !payData;
-  $('view-weeks').setAttribute('aria-pressed', String(!monthly && !paying));
+  $('views').hidden = !data.cells;
+  $('view-weeks').setAttribute('aria-pressed', String(!monthly));
   $('view-month').setAttribute('aria-pressed', String(monthly));
-  $('view-pay').setAttribute('aria-pressed', String(paying));
-  for (const id of ['span', 'frame', 'tools', 'weeks']) $(id).hidden = monthly || paying;
+  for (const id of ['span', 'frame', 'tools', 'weeks']) $(id).hidden = monthly;
   $('cal').hidden = !monthly;
-  $('paysec').hidden = !paying;
-  $('legend').hidden = paying;
-  document.title = paying ? 'Pay' : data.title;
-  $('title').textContent = paying ? 'Pay' : drafting ? `${data.title} — draft` : data.title;
+  document.title = data.title;
+  $('title').textContent = drafting ? `${data.title} — draft` : data.title;
   $('span').textContent = data.span;
-  $('updated').textContent = paying
-    ? `Trips as of ${payData.updated_text}`
-    : drafting
-      ? `Not sent to ${mine.wife} yet`
-      : `Updated ${data.updated_text} (${ago(data.updated)})`;
-  $('note').hidden = !data.note || paying;
+  $('updated').textContent = drafting
+    ? `Not sent to ${mine.wife} yet`
+    : `Updated ${data.updated_text} (${ago(data.updated)})`;
+  $('note').hidden = !data.note;
   $('note-label').textContent = data.note_label || '';
   $('note-text').textContent = data.note || '';
   $('picture').src = `data:image/png;base64,${data.png}`;
@@ -142,10 +137,11 @@ function render() {
   pick(firstPick(days, decodeURIComponent(location.hash.slice(1)), picked, isoDate(new Date())));
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);   // used once
   if (monthly) drawMonth();
-  if (paying) {
-    $('day').hidden = true;
-    const herKey = saved(KEY);
-    showPay($('paysec'), payData, { herKey, kdf: payBox.kdf, edit: (mine && mine.pay) || null });
+  if (monthly && payData) {
+    showPay({ section: $('paysec'), dayBox: $('day-pay'), payData, month, date: picked, goTo,
+              context: { herKey: saved(KEY), kdf: payBox.kdf, edit: (mine && mine.pay) || null } });
+  } else {
+    hidePay();
   }
   screen('view');
 }
@@ -189,6 +185,13 @@ function drawMonth() {
 
   const today = isoDate(new Date());
   $('cal-grid').replaceChildren(...monthDays(year, number).map(date => cellFor(date, today)));
+  payFocus(month, picked);
+}
+
+// From the pay: show that day (its month too) and its details
+function goTo(date) {
+  pick(date);
+  if (!$('day').hidden) $('day').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function cellFor(date, today) {
@@ -248,6 +251,9 @@ function showView(which) {
 
 // The top of the page on his phone: the draft waiting for him, or that nothing is
 function minePanel(draft, drafting) {
+  // What became of his last answer from the page (sent, updated…)
+  $('mine-last').hidden = !mine.status;
+  $('mine-last').textContent = mine.status ? `Last: ${mine.status.text} (${mine.status.when})` : '';
   $('mine-waiting').hidden = !draft;
   $('mine-none').hidden = Boolean(draft);
   $('mine-none').textContent = `Nothing waiting for you. This is what ${mine.wife} has.`
@@ -280,16 +286,49 @@ function answering() {
   return mine.hers && data === her ? mine.hers : null;
 }
 
-// His reply to the draft, written in Mail for him to send
+// His answer to the draft: straight to the page's repo when his view can
+// write there, else written in Mail for him to send
 function reply(line, what) {
   const to = answering() || mine.draft;
-  location.href = mailto(mine.to, to.subject, `${line}\n`);
   closeAsk();
+  if (mine.pay) {
+    answerOnPage(to, line, what);
+    return;
+  }
+  location.href = mailto(mine.to, to.subject, `${line}\n`);
   $('mine-done').textContent = what === 'send'
     ? `Mail has your reply. Tap Send there, and ${mine.wife} gets it a minute or two later.`
     : `Mail has your reply ("${line}"). Tap Send there; ${mine.draft ? 'the corrected draft' : 'a draft with it'} shows here a few minutes later.`;
   $('mine-done').hidden = false;
   doneFor = mine.draft ? mine.draft.id : null;
+}
+
+async function answerOnPage(to, line, what) {
+  const number = Number((/#(\d+)/.exec(to.subject) || [])[1]);
+  const key = fromBase64(saved(HIS_KEY).key);
+  $('mine-done').textContent = 'Sending your answer…';
+  $('mine-done').hidden = false;
+  try {
+    await update(mine.pay, mine.pay.answers || 'replies.json', async box => {
+      const list = box ? await open(box, key) : [];
+      list.push({ id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`, draft: number,
+                  text: line, at: new Date().toISOString() });
+      return seal(list.slice(-30), key, (box && box.kdf) || draftBox.kdf);
+    }, 'Answer');
+    $('mine-done').textContent = what === 'send'
+      ? `Done: ${mine.wife} gets it in a minute or two, and this page says so once it's sent.`
+      : `Saved ("${line}"). ${mine.draft ? 'The corrected draft' : 'A draft with it'} shows here in a few minutes.`;
+    doneFor = mine.draft ? mine.draft.id : null;
+    // Look for what it made: every 20 seconds for 5 minutes
+    clearInterval(newsTimer);
+    let looks = 0;
+    newsTimer = setInterval(() => {
+      refresh();
+      if (++looks >= 15) clearInterval(newsTimer);
+    }, 20000);
+  } catch (e) {
+    $('mine-done').textContent = `Couldn't send your answer (${e.message}). Check the connection and try again.`;
+  }
 }
 
 // A question before the reply (a time, a flight, a note), asked in place
@@ -405,7 +444,7 @@ async function refresh() {
   }
   const now = `${box.iv} ${draftBox ? draftBox.iv : ''} ${payBox ? payBox.iv : ''}`;
   if (now === shown) {
-    if (view === 'pay') reloadPay();       // his entries may be newer
+    if (view === 'month') reloadPay();     // his pay entries may be newer
     return;
   }
   if (hisPhone && draftBox) {
@@ -515,7 +554,6 @@ $('prev').addEventListener('click', () => step(-1));
 $('next').addEventListener('click', () => step(1));
 $('view-weeks').addEventListener('click', () => showView('weeks'));
 $('view-month').addEventListener('click', () => showView('month'));
-$('view-pay').addEventListener('click', () => showView('pay'));
 $('cal-prev').addEventListener('click', () => {
   const months = monthsOf(Object.keys(data.cells));
   month = months[Math.max(months.indexOf(month) - 1, 0)];
@@ -543,15 +581,12 @@ $('mine-note').addEventListener('click', () => ask(
   $('mine-note').parentElement, `A note for ${mine.wife}, in her email as you type it`,
   'Your words', text => `note: ${text}`));
 $('ask-cancel').addEventListener('click', closeAsk);
-// The draft, or what she has: from Pay, back to the picture of it
 $('see-draft').addEventListener('click', () => {
   seeing = 'draft';
-  if (view === 'pay') view = 'weeks';
   render();
 });
 $('see-hers').addEventListener('click', () => {
   seeing = 'hers';
-  if (view === 'pay') view = 'weeks';
   render();
 });
 // Hers: an email to him, about the day showing or the schedule
@@ -569,6 +604,6 @@ document.addEventListener('visibilitychange', () => {
 
 // Opened in Safari rather than from the home screen: say how to put it there
 if (navigator.standalone === false) $('hint').hidden = false;
-view = ['month', 'pay'].includes(saved(VIEW)) ? saved(VIEW) : 'weeks';
+view = ['month', 'pay'].includes(saved(VIEW)) ? 'month' : 'weeks';      // (Pay was a view of its own for a day)
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 refresh();
