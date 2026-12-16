@@ -15,7 +15,8 @@ import {
 
 const WHAT_IFS = 'pay-what-ifs';        // {month: [what-if, ...]}, on his phone only
 const SPAN = 'pay-stats-span';           // 'ytd' or '365': the work stats' period, each phone its own
-const UNITS = 'pay-units';              // 'hm' (23:05, his choice) or 'dec' (23.08), each phone its own
+const UNITS = 'pay-units';
+const NET = 'pay-net';                  // '58' (his blunt %) or 'tax' (worked out): how net pay is shown, each phone its own              // 'hm' (23:05, his choice) or 'dec' (23.08), each phone its own
 const ENTRIES = 'pay-entries.json';
 let el = null;                          // the month's pay, below the day
 let dayEl = null;                       // the picked day's pay, inside its details
@@ -30,6 +31,10 @@ let editing = null;                     // {key, scope: 'day'|'list', kind, item
 let status = '';
 let loadedFor = null;
 
+const todayIso = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 const thisMonth = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -42,6 +47,16 @@ const num = (n, digits = 2) => n == null ? '–'
   : Number(n).toFixed(digits).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
 const canEdit = () => Boolean(ctx && ctx.edit);
 const decimal = () => { try { return localStorage.getItem(UNITS) === 'dec'; } catch { return false; } };
+const taxMode = () => { try { return localStorage.getItem(NET) === 'tax'; } catch { return false; } };
+const bluntPct = () => Math.round(((entries.settings || {}).take_home ?? 0.58) * 100);
+// The month's net the way this phone shows it: {small, big (per diem in), takeHome, label}
+function nets(m, p, override) {
+  if (!taxMode()) {
+    return { small: p.checks.small.net, big: p.checks.big.net, takeHome: p.takeHome, label: `${bluntPct()}%` };
+  }
+  const t = taxedChecks(m, pay, entries, override);
+  return { small: t.small.net, big: t.big.net + p.perDiem, takeHome: t.small.net + t.big.net + p.perDiem, label: 'taxes', taxed: t };
+}
 // Hours as this phone shows them: 23:05, or 23.08
 const hrs = n => n == null ? '–' : decimal() ? num(n) : hhmm(n);
 const trackFrom = () => ((entries && entries.settings) || {}).track_from || '0000-00';
@@ -188,6 +203,7 @@ function draw() {
     yearSection(),
     goalSection(),
     sickSection(),
+    netSwitch(),
     canEdit() ? settingsSection() : null,
     h('p', { class: 'sub pay-status', text: status }),
   ].filter(Boolean));
@@ -219,10 +235,12 @@ function drawDay() {
     h('p', { class: 'day-pay-title' }, h('b', { text: 'Pay' }), here.length ? '' : h('span', { class: 'sub', text: ' · nothing on this day' })),
     here.length ? h('ul', { class: 'paylist' }, here.map(i => itemRow(i, p, pw, 'day'))) : null,
     adding ? form(editing) : null,
+    // What-ifs look ahead (Alex, Dec 16): a pickup from today on, a swap only
+    // for a trip that hasn't started — a past trip is edited, not swapped
     canEdit() && !adding ? h('div', { class: 'chips pay-adds' },
-      h('button', { class: 'chip whatif-chip', type: 'button', onclick: () => openForm({ key: 'new', scope: 'day', kind: 'whatif', date }) },
-        'What if I pick up…'),
-      ...here.filter(i => i.kind === 'trip' && !i.orphan && !i.swappedOut).map(i =>
+      date >= todayIso() ? h('button', { class: 'chip whatif-chip', type: 'button',
+        onclick: () => openForm({ key: 'new', scope: 'day', kind: 'whatif', date }) }, 'What if I pick up…') : null,
+      ...here.filter(i => i.kind === 'trip' && !i.orphan && !i.swappedOut && i.trip && i.trip.start > todayIso()).map(i =>
         h('button', { class: 'chip whatif-chip', type: 'button',
                       onclick: () => openForm({ key: 'new', scope: 'day', kind: 'whatif', date: i.date, swap: i }) }, `What if I swap ${i.label}…`)),
       h('button', { class: 'chip', type: 'button', onclick: () => openForm({ key: 'new', scope: 'day', kind: 'line', date }) }, '+ Add pay to this day')) : null,
@@ -249,7 +267,7 @@ function monthSection() {
   const { items, p, pw } = computed(month);
   box.append(h('div', { class: 'stats' },
     stat(money(p.gross), 'Gross'),
-    stat(money(p.takeHome), 'Take-home (est.)'),
+    stat(money(nets(month, p).takeHome), `Take-home (${nets(month, p).label})`),
     stat(hrs(p.straight), 'Credit (straight)'),
     stat(money(p.perDiem), 'Per diem')));
   if (p.missing) box.append(h('p', { class: 'sub pay-warn', text: `${p.missing} still need${p.missing > 1 ? '' : 's'} credit (TRP and the like can't be estimated).` }));
@@ -350,14 +368,17 @@ function compare(p, pw) {
     hours('Trapped PPE', p.ppe.trapped, pw.ppe.trapped, 'trapped-c'),
     hours('Straight time', p.straight, pw.straight, 'total'),
     dollars('Gross', p.gross, pw.gross),
-    dollars('Small check net', p.checks.small.net, pw.checks.small.net),
-    dollars('Big check net', p.checks.big.net, pw.checks.big.net),
+    ...(() => {
+      const now = nets(month, p);
+      const then = nets(month, pw, { month, small: pw.checks.small.gross, big: pw.checks.big.gross });
+      return [dollars(`Small check net (${now.label})`, now.small, then.small),
+              dollars(`Big check net (${now.label})`, now.big, then.big)];
+    })(),
     dollars('Per diem', p.perDiem, pw.perDiem),
-    dollars('Take-home (58%)', p.takeHome, pw.takeHome, 'total'),
     (() => {
-      const now = taxedChecks(month, pay, entries);
-      const then = taxedChecks(month, pay, entries, { month, small: pw.checks.small.gross, big: pw.checks.big.gross });
-      return dollars('Take-home (taxes)', now.small.net + now.big.net + p.perDiem, then.small.net + then.big.net + pw.perDiem, 'total');
+      const now = nets(month, p);
+      const then = nets(month, pw, { month, small: pw.checks.small.gross, big: pw.checks.big.gross });
+      return dollars(`Take-home (${now.label})`, now.takeHome, then.takeHome, 'total');
     })(),
     line('Days worked', String(p.daysWorked), String(pw.daysWorked), `${extraDays < 0 ? '−' : '+'}${Math.abs(extraDays)}`),
     extraDays > 0 ? h('p', { class: 'sub', text: `${money(gain / extraDays)} more take-home for each extra day worked.` }) : null,
@@ -387,25 +408,21 @@ function summary(p) {
     row('Total pay in straight time', hrs(p.straight), 'total'),
     row(`× $${num(p.rate)}/hr`, money(p.gross), 'gross'));
   if (editing && editing.key === 'threshold') box.append(form(editing));
-  // Each check's net two ways (Dec 16): his blunt 58%, and taxes worked out
-  const blunt = Math.round(((entries.settings || {}).take_home ?? 0.58) * 100);
-  const taxed = taxedChecks(month, pay, entries);
-  const taxHome = taxed.small.net + taxed.big.net + p.perDiem;
-  const four = (label, a, b, c, cls) => h('div', { class: `sum-row four${cls ? ` ${cls}` : ''}` }, h('span', { text: label }),
-    h('span', { class: 'sum-v', text: a }), h('span', { class: 'sum-v', text: b }), h('span', { class: 'sum-v', text: c }));
+  // Each check's net: his blunt 58%, or taxes worked out (the switch at the bottom)
+  const n = nets(month, p);
+  const three = (label, a, b, cls) => h('div', { class: `sum-row three${cls ? ` ${cls}` : ''}` }, h('span', { text: label }),
+    h('span', { class: 'sum-v', text: a }), h('span', { class: 'sum-v', text: b }));
   const checks = h('div', { class: 'pay-sum' },
-    four('', 'Gross', `Net ${blunt}%`, 'Net, taxes', 'sum-head'),
-    four(`Small check · ${hrs(p.checks.small.hours)}`, money(p.checks.small.gross), money(p.checks.small.net), money(taxed.small.net)),
-    four(`Big check · ${hrs(p.checks.big.hours)}`, money(p.checks.big.gross), money(p.checks.big.net), money(taxed.big.net + p.perDiem)),
+    three('', 'Gross', `Net (${n.label})`, 'sum-head'),
+    three(`Small check · ${hrs(p.checks.small.hours)}`, money(p.checks.small.gross), money(n.small)),
+    three(`Big check · ${hrs(p.checks.big.hours)}`, money(p.checks.big.gross), money(n.big)),
     h('p', { class: 'sub', text: 'The big check\'s net has the per diem in it (it isn\'t taxed).' }),
-    taxDetails(taxed));
+    n.taxed ? taxDetails(n.taxed) : null);
   const rest = h('div', { class: 'pay-sum' },
     row('Per diem (not taxed)', money(p.perDiem)),
     row('Days worked (not TRP or unused reserve)', String(p.daysWorked)),
-    row(`Take-home at ${blunt}% + per diem`, money(p.takeHome), 'total'),
-    row('Take-home, taxes worked out + per diem', money(taxHome), 'total'),
-    row(`   Difference`, `${taxHome - p.takeHome < 0 ? '−' : '+'}${money(Math.abs(taxHome - p.takeHome))}`, 'trapped sub'),
-    row('After monthly expenses', money(p.afterExpenses)),
+    row(n.taxed ? 'Take-home, taxes worked out + per diem' : `Take-home at ${n.label} + per diem`, money(n.takeHome), 'total'),
+    row('After monthly expenses', money(n.takeHome - ((entries.settings || {}).expenses ?? 0))),
     row('Yearly pace', money(p.yearPace)),
     p.perDay == null ? null : row('Credit per day flown', hrs(p.perDay)));
   return h('div', {}, box, checks, rest);
@@ -948,6 +965,15 @@ function sickForm(call) {
     }
   };
   return f;
+}
+
+// Net pay: his blunt % or taxes worked out — a switch like the hours' (Dec 16)
+function netSwitch() {
+  const pick = which => () => { try { localStorage.setItem(NET, which); } catch {} draw(); };
+  return h('div', { class: 'pay-head net-switch' }, h('span', { class: 'sub', text: 'Net pay' }),
+    h('div', { class: 'seg pay-units' },
+      h('button', { type: 'button', 'aria-pressed': String(!taxMode()), onclick: pick('58') }, `${bluntPct()}%`),
+      h('button', { type: 'button', 'aria-pressed': String(taxMode()), onclick: pick('tax') }, 'Taxes')));
 }
 
 function settingsSection() {
