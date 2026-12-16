@@ -10,10 +10,11 @@ import { fromBase64, open, seal } from './crypto.js';
 import { readFile, update } from './github.js';
 import {
   PREMIUMS, ESTIMATE, parseHours, withColon, hhmm, money, nextMonth, prevMonth, monthItems, monthPay, yearRows, yearTotals,
-  goalPlan, rateFor, thresholdFor,
+  goalPlan, rateFor, thresholdFor, workStats,
 } from './pay.js';
 
 const WHAT_IFS = 'pay-what-ifs';        // {month: [what-if, ...]}, on his phone only
+const SPAN = 'pay-stats-span';           // 'ytd' or '365': the work stats' period, each phone its own
 const UNITS = 'pay-units';              // 'hm' (23:05, his choice) or 'dec' (23.08), each phone its own
 const ENTRIES = 'pay-entries.json';
 let el = null;                          // the month's pay, below the day
@@ -183,6 +184,7 @@ function draw() {
   drawDay();
   el.replaceChildren(...[
     monthSection(),
+    pay.days ? workStatsBox() : null,
     yearSection(),
     goalSection(),
     sickSection(),
@@ -584,13 +586,12 @@ function yearSection() {
   const rows = yearRows(year, pay, entries);
   const t = yearTotals(year, rows, entries);
   const table = h('table', { class: 'pay-year' },
-    h('thead', {}, h('tr', {}, ['', 'Credit', 'Gross', 'Worked', 'Nights', 'TAFH'].map(x => h('th', { text: x })))),
+    h('thead', {}, h('tr', {}, ['', 'Credit', 'Gross', 'Nights', 'TAFH'].map(x => h('th', { text: x })))),
     h('tbody', {}, rows.map(r => {
       const tr = h('tr', { class: `${r.tracked ? 'tracked' : ''}${r.month === month ? ' here' : ''}` },
         h('td', { text: shortMonth(r.month) }),
         h('td', { text: r.credit == null ? '' : hrs(r.credit) }),
         h('td', { text: r.pay == null ? '' : money(r.pay) }),
-        h('td', { text: r.daysWorked == null ? '' : `${r.workedRough ? '~' : ''}${r.daysWorked}` }),
         h('td', { text: r.nights ?? '' }),
         h('td', { text: r.tafh == null ? '' : hrs(r.tafh) }));
       if (r.tracked && goTo) tr.addEventListener('click', () => goTo(`${r.month}-01`));
@@ -598,7 +599,7 @@ function yearSection() {
       return tr;
     })),
     h('tfoot', {}, h('tr', {}, h('td', { text: 'Avg' }), h('td', { text: t.creditAvg == null ? '' : hrs(t.creditAvg) }),
-      h('td', { text: money(t.months ? t.pay / t.months : null) }), h('td', { text: num(t.daysWorkedAvg, 1) }),
+      h('td', { text: money(t.months ? t.pay / t.months : null) }),
       h('td', { text: num(t.nightsAvg, 1) }), h('td', { text: t.tafhAvg == null ? '' : hrs(t.tafhAvg) }))));
   const box = h('section', { class: 'pay-yearbox' },
     h('div', { class: 'cal-head' },
@@ -614,17 +615,38 @@ function yearSection() {
       stat(money(t.bonus), 'Bonus check (est.)')),
     h('div', { class: 'stats' },
       stat(hrs(t.credit), 'Credit'),
-      stat(t.daysWorked ? `${t.workedRough ? '~' : ''}${t.daysWorked}` : '–', 'Days worked'),
+      stat(t.daysOff ? String(t.daysOff) : '–', 'Days off'),
       stat(String(t.nights || '–'), 'Nights away'),
       stat(t.tafh == null ? '–' : hrs(t.tafh), 'Time away')),
     h('div', { class: 'pay-scroll' }, table),
-    h('p', { class: 'sub', text: (canEdit() ? 'Tap a month to open it (earlier months, from your spreadsheet: to correct them).'
-                                            : 'Tap a month to open it.')
-      + (t.workedRough ? ' ~ days worked: the month less its days off, from your spreadsheet.' : '') }));
+    h('p', { class: 'sub', text: canEdit() ? 'Tap a month to open it (earlier months, from your spreadsheet: to correct them).'
+                                            : 'Tap a month to open it.' }));
   if (editing && String(editing.key).startsWith('history:') && Number(editing.month.slice(0, 4)) === year) {
     box.append(historyForm(editing.month));
   }
   return box;
+}
+
+// Work stats, year to date or the last 365 days (a switch; Alex, Dec 16):
+// days worked, and per month days worked, nights away and time away
+function workStatsBox() {
+  let span = 'ytd';
+  try { span = localStorage.getItem(SPAN) === '365' ? '365' : 'ytd'; } catch {}
+  const now = new Date();
+  const w = workStats(pay, span, new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())));
+  const pick = which => () => { try { localStorage.setItem(SPAN, which); } catch {} draw(); };
+  return h('section', { class: 'pay-work' },
+    h('div', { class: 'pay-head' }, h('h2', { text: 'Work stats' }),
+      h('div', { class: 'seg pay-units' },
+        h('button', { type: 'button', 'aria-pressed': String(span === 'ytd'), onclick: pick('ytd') }, 'Year to date'),
+        h('button', { type: 'button', 'aria-pressed': String(span === '365'), onclick: pick('365') }, 'Last 365 days'))),
+    h('div', { class: 'stats' },
+      stat(String(w.worked), 'Days worked'),
+      stat(num(w.perMonth.worked, 1), 'Days worked / month'),
+      stat(num(w.perMonth.nights, 1), 'Nights away / month'),
+      stat(hhmm(w.perMonth.tafh), 'Time away / month')),
+    h('p', { class: 'sub', text: `${dayName(w.start)}, ${w.start.slice(0, 4)} – today, from your calendar. Days worked: trips (layover days too), `
+      + 'sim and ground school, not TRP or reserve sitting. A night away: on a trip at 3 AM. Time away: door to door.' }));
 }
 
 function historyForm(m) {
@@ -633,7 +655,6 @@ function historyForm(m) {
     h('p', {}, h('b', { text: `${monthName(m)} (from your spreadsheet)` })),
     hoursField('Credit (straight time)', 'credit', now.credit != null ? hrs(now.credit) : ''),
     field('Gross pay ($)', 'pay', now.pay ?? '', 'credit × rate if blank'),
-    field('Days worked', 'days_worked', now.days_worked ?? '', now.days_off != null ? `about ${new Date(Number(m.slice(0, 4)), Number(m.slice(5)), 0).getDate() - now.days_off}` : ''),
     field('Days off', 'days_off', now.days_off ?? '', ''),
     field('Nights away', 'nights', now.nights ?? '', ''),
     field('Per diem ($)', 'per_diem', now.per_diem ?? '', ''));
@@ -643,7 +664,7 @@ function historyForm(m) {
   f.onsubmit = e => {
     e.preventDefault();
     const row = {};
-    for (const name of ['credit', 'pay', 'days_worked', 'days_off', 'nights', 'per_diem']) {
+    for (const name of ['credit', 'pay', 'days_off', 'nights', 'per_diem']) {
       const t = f.elements[name].value.trim().replace(/[$,]/g, '');
       if (!t) continue;
       const v = name === 'credit' ? parseHours(t) : Number(t);
