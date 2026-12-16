@@ -169,7 +169,7 @@ function computed(m) {
   const whatIfs = whatIfsFor(m);
   const items = monthItems(m, pay, entries, whatIfs);
   const p = monthPay(m, items.filter(i => i.kind !== 'whatif'), entries);
-  const pw = whatIfs.length ? monthPay(m, items, entries) : null;
+  const pw = whatIfs.length ? monthPay(m, items.filter(i => !i.swappedOut), entries) : null;
   return { items, p, pw };
 }
 
@@ -220,8 +220,12 @@ function drawDay() {
     here.length ? h('ul', { class: 'paylist' }, here.map(i => itemRow(i, p, pw, 'day'))) : null,
     adding ? form(editing) : null,
     canEdit() && !adding ? h('div', { class: 'chips pay-adds' },
-      h('button', { class: 'chip', type: 'button', onclick: () => openForm({ key: 'new', scope: 'day', kind: 'line', date }) }, '+ Add pay to this day'),
-      h('button', { class: 'chip', type: 'button', onclick: () => openForm({ key: 'new', scope: 'day', kind: 'whatif', date }) }, '+ What if…')) : null,
+      h('button', { class: 'chip whatif-chip', type: 'button', onclick: () => openForm({ key: 'new', scope: 'day', kind: 'whatif', date }) },
+        'What if I pick up…'),
+      ...here.filter(i => i.kind === 'trip' && !i.orphan && !i.swappedOut).map(i =>
+        h('button', { class: 'chip whatif-chip', type: 'button',
+                      onclick: () => openForm({ key: 'new', scope: 'day', kind: 'whatif', date: i.date, swap: i }) }, `What if I swap ${i.label}…`)),
+      h('button', { class: 'chip', type: 'button', onclick: () => openForm({ key: 'new', scope: 'day', kind: 'line', date }) }, '+ Add pay to this day')) : null,
   ].filter(Boolean));
 }
 
@@ -248,15 +252,10 @@ function monthSection() {
     stat(money(p.takeHome), 'Take-home (est.)'),
     stat(hrs(p.straight), 'Credit (straight)'),
     stat(money(p.perDiem), 'Per diem')));
-  if (pw) {
-    box.append(h('p', { class: 'note pay-whatif-sum' },
-      h('b', { text: 'With your what-ifs: ' }),
-      `${money(pw.gross)} gross (+${money(pw.gross - p.gross)}), ${money(pw.takeHome)} take-home, ${hrs(pw.straight)} credit.`));
-  }
   if (p.missing) box.append(h('p', { class: 'sub pay-warn', text: `${p.missing} still need${p.missing > 1 ? '' : 's'} credit (TRP and the like can't be estimated).` }));
   if (p.estimates) box.append(h('p', { class: 'sub', text: `${p.estimates} trip${p.estimates > 1 ? 's are' : ' is'} estimated from the calendar (est.)`
     + (canEdit() ? '; tap one to enter its real credit.' : '.') }));
-  box.append(summary(p));
+  box.append(pw ? compare(p, pw) : summary(p));
   box.append(h('ul', { class: 'paylist' }, items.map(i => itemRow(i, p, pw, 'list'))));
   if (editing && editing.scope === 'list' && editing.key === 'new') box.append(form(editing));
   if (canEdit()) {
@@ -285,6 +284,56 @@ function trappedRows(t, row) {
 // The month's pay as his pay report sets it out: the threshold, premium
 // eligible, total credit, the premium at each level, the total in straight
 // time and its gross; the two checks; per diem; take-home
+// A what-if, in words
+function whatIfWords(w) {
+  const premium = w.premium ? ` at ${w.premium}%` : '';
+  return w.replaces
+    ? `Swap ${w.replacesLabel || 'the trip'}${w.replacesCredit != null ? ` (${hrs(w.replacesCredit)})` : ''} for ${hrs(w.credit)}${premium}`
+    : `Pick up ${hrs(w.credit)}${premium} on ${dayName(w.date)}`;
+}
+
+function clearWhatIfs() {
+  const all = savedWhatIfs();
+  delete all[month];
+  keepWhatIfs(all);
+  editing = null;
+  status = '';
+  draw();
+}
+
+// With what-ifs: the pay summary as Now, What if and the change — is the
+// pickup (or the swap) worth it? (Alex, Dec 16)
+function compare(p, pw) {
+  const sign = (n, show) => `${n < -1e-9 ? '−' : '+'}${show(Math.abs(n))}`;
+  const line = (label, now, then, change, cls) => h('div', { class: `sum-row four${cls ? ` ${cls}` : ''}` },
+    h('span', { text: label }), h('span', { class: 'sum-v', text: now }), h('span', { class: 'sum-v', text: then }),
+    h('span', { class: 'sum-v change', text: change }));
+  const hours = (label, a, b, cls) => line(label, hrs(a), hrs(b), sign(b - a, hrs), cls);
+  const dollars = (label, a, b, cls) => line(label, money(a), money(b), sign(b - a, money), cls);
+  const extraDays = pw.daysWorked - p.daysWorked;
+  const gain = pw.takeHome - p.takeHome;
+  return h('div', { class: 'pay-sum compare' },
+    h('p', { class: 'sum-title', text: 'What if' }),
+    h('ul', { class: 'whatif-list' }, whatIfsFor(month).map(w => h('li', { text: whatIfWords(w) }))),
+    h('div', { class: 'sum-row four sum-head' }, h('span', {}), h('span', { class: 'sum-v', text: 'Now' }),
+      h('span', { class: 'sum-v', text: 'What if' }), h('span', { class: 'sum-v', text: 'Change' })),
+    hours('Total credit', p.credit, pw.credit),
+    hours('PP eligible', p.ppe.premiumCredit, pw.ppe.premiumCredit),
+    hours('Premium paid', p.ppe.extra, pw.ppe.extra),
+    hours('Trapped PPE', p.ppe.trapped, pw.ppe.trapped, 'trapped-c'),
+    hours('Straight time', p.straight, pw.straight, 'total'),
+    dollars('Gross', p.gross, pw.gross),
+    dollars('Small check net', p.checks.small.net, pw.checks.small.net),
+    dollars('Big check net', p.checks.big.net, pw.checks.big.net),
+    dollars('Per diem', p.perDiem, pw.perDiem),
+    dollars('Take-home', p.takeHome, pw.takeHome, 'total'),
+    line('Days worked', String(p.daysWorked), String(pw.daysWorked), `${extraDays < 0 ? '−' : '+'}${Math.abs(extraDays)}`),
+    extraDays > 0 ? h('p', { class: 'sub', text: `${money(gain / extraDays)} more take-home for each extra day worked.` }) : null,
+    h('div', { class: 'row whatif-row' },
+      h('button', { class: 'chip', type: 'button', onclick: clearWhatIfs }, 'Clear what-ifs'),
+      h('span', { class: 'sub', text: 'On this phone only.' })));
+}
+
 function summary(p) {
   const t = p.ppe;
   const row = (label, value, cls) => h('div', { class: `sum-row${cls ? ` ${cls}` : ''}` },
@@ -329,6 +378,7 @@ function itemRow(item, p, pw, where) {
   const title = h('span', { class: 'pay-what' }, h('b', { text: item.label }),
     trip.allday && trip.name ? h('span', { class: 'sub', text: trip.name }) : null,
     item.kind === 'whatif' ? h('span', { class: 'tag', text: 'what if' }) : null,
+    item.swappedOut ? h('span', { class: 'tag warn', text: 'swapped out (what if)' }) : null,
     item.kind === 'extra' && !item.auto ? h('span', { class: 'tag', text: 'extra pay' }) : null,
     item.kind === 'carry' ? h('span', { class: 'tag', text: `from ${shortMonth(item.entryMonth)}` }) : null,
     item.orphan ? h('span', { class: 'tag warn', text: 'not on the calendar now' }) : null,
@@ -471,6 +521,7 @@ function form(what) {
     return f;
   }
 
+  if (what.kind === 'whatif') return whatIfForm(what);
   const item = what.item || {};
   const isTrip = what.kind === 'trip' || what.kind === 'carry';
   const e = isTrip ? item.e || {} : {};
@@ -548,6 +599,53 @@ function form(what) {
         m.lines.push(line);
       });
     } catch (err) { fail(err.message); }
+  };
+  return f;
+}
+
+// A what-if: no name, the credit box first (the number pad), premium, per
+// diem and days if he likes; Calculate shows the summary with it (Dec 16)
+function whatIfForm(what) {
+  const old = what.item ? what.item.line : null;
+  const swap = what.swap || (old && old.replaces ? { id: old.replaces, label: old.replacesLabel, credit: old.replacesCredit, days: old.replacesDays } : null);
+  const f = h('form', { class: 'pay-form whatif-form', autocomplete: 'off' });
+  const errors = h('p', { class: 'wrong', hidden: true });
+  f.append(h('p', { class: 'sum-title', text: swap
+    ? `What if you swapped ${swap.label}${swap.credit != null ? ` (${hrs(swap.credit)})` : ''} for…`
+    : `What if you picked up a trip on ${dayName(what.date || (old && old.date))}…` }));
+  f.append(hoursField('Credit', 'credit', old ? hrs(old.credit) : ''));
+  const premium = premiumPicker(old ? old.premium : null);
+  f.append(premium);
+  f.append(field('Per diem ($, optional)', 'per_diem', old && old.per_diem ? old.per_diem : '', '0'));
+  f.append(field('Days (optional)', 'days', old && old.days != null ? old.days : '', swap ? String(swap.days || 1) : '1'));
+  f.append(errors, h('div', { class: 'row' },
+    h('button', { class: 'go', type: 'submit' }, 'Calculate'),
+    old ? h('button', { class: 'chip', type: 'button', onclick: () => remove(what) }, 'Delete') : null,
+    h('button', { class: 'chip', type: 'button', onclick: () => { editing = null; draw(); } }, 'Cancel')));
+  f.onsubmit = ev => {
+    ev.preventDefault();
+    const credit = parseHours(f.elements.credit.value);
+    if (credit == null || Number.isNaN(credit)) {
+      errors.textContent = `Credit: hours like ${decimal() ? '23.08' : '23:05'}`;
+      errors.hidden = false;
+      return;
+    }
+    const num = name => { const v = Number(f.elements[name].value.replace(/[$,\s]/g, '')); return f.elements[name].value.trim() && !Number.isNaN(v) ? v : null; };
+    const w = { id: old ? old.id : `w${Date.now()}`, date: what.date || (old && old.date), credit: Math.round(credit * 10000) / 10000,
+                label: swap ? `What if: swap ${swap.label}` : 'What if: pickup' };
+    if (premium.value()) w.premium = premium.value();
+    if (num('per_diem')) w.per_diem = num('per_diem');
+    const days = num('days') ?? (swap ? swap.days || 1 : null);
+    if (days != null) w.days = days;
+    if (swap) Object.assign(w, { replaces: swap.id, replacesLabel: swap.label, replacesCredit: swap.credit, replacesDays: swap.days });
+    const all = savedWhatIfs();
+    all[month] = [...(all[month] || []).filter(x => x.id !== w.id), w];
+    keepWhatIfs(all);
+    editing = null;
+    status = '';
+    draw();
+    const card = el.querySelector('.pay-sum.compare');
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
   return f;
 }
