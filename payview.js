@@ -313,6 +313,7 @@ function itemRow(item, p, pw, where) {
     item.kind === 'extra' && !item.auto ? h('span', { class: 'tag', text: 'extra pay' }) : null,
     item.kind === 'carry' ? h('span', { class: 'tag', text: `from ${shortMonth(item.entryMonth)}` }) : null,
     item.orphan ? h('span', { class: 'tag warn', text: 'not on the calendar now' }) : null,
+    trip.kept ? h('span', { class: 'tag', text: 'off the calendar now, still paid' }) : null,
     trip.deadhead ? h('span', { class: 'tag', text: 'deadhead' }) : null);
   let sub = '';
   if (item.kind === 'trip' && trip.when) {
@@ -512,6 +513,7 @@ function form(what) {
         return;
       }
       if (isTrip) {
+        if (trip.allday) Object.assign(entry, { allday: true, name: trip.name || '', days: trip.days || 1, end: trip.end || trip.start });
         save(all => { const m = monthEntry(all, item.entryMonth); m.trips = m.trips || {}; m.trips[item.entryId] = entry; });
         return;
       }
