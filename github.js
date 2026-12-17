@@ -33,13 +33,23 @@ export async function readFile(edit, file) {
 // A file's newest content as GitHub has it, any size (raw), or null if none:
 // how his phone reads the schedule, so what the notifier just put up shows at
 // once — the page's own copy follows a minute or two later (Dec 16)
+// Asked with the last copy's ETag, GitHub answers 304 when nothing changed —
+// no download (the schedule files are ~700 KB) and no use of the token's
+// hourly allowance — so looking every few seconds costs next to nothing.
+const rawCopies = new Map();            // file -> {etag, data}
 export async function readRaw(edit, file) {
-  const response = await fetch(url(edit, file), { headers: { ...headers(edit), Accept: 'application/vnd.github.raw' },
-                                                  cache: 'no-store' });
+  const copy = rawCopies.get(file);
+  const ask = { ...headers(edit), Accept: 'application/vnd.github.raw' };
+  if (copy) ask['If-None-Match'] = copy.etag;
+  const response = await fetch(url(edit, file), { headers: ask, cache: 'no-store' });
+  if (response.status === 304 && copy) return copy.data;
   if (response.status === 404) return null;
   if (response.status === 401 || response.status === 403) throw refused(response.status);
   if (!response.ok) throw new GitHubError(response.status, `GitHub said ${response.status}`);
-  return response.json();
+  const data = await response.json();
+  const etag = response.headers.get('ETag');
+  if (etag) rawCopies.set(file, { etag, data });
+  return data;
 }
 
 // Saves `data` over the version read (sha; null for a new file). Throws
