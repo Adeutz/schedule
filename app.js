@@ -17,6 +17,7 @@ import { update } from './github.js';
 import { dayAt, isoDate, firstPick, monthDays, monthsOf } from './days.js';
 import { mailto, dayButtons } from './reply.js';
 import { showPay, payFocus, hidePay, reloadPay } from './payview.js';
+import { readAward } from './award.js';
 
 const KEY = 'schedule-key';             // {salt, key}: her code's key, on this phone only
 const HIS_KEY = 'schedule-draft-key';   // {salt, key}: his code's key, on his phone only
@@ -214,6 +215,7 @@ function cellFor(date, today) {
   }
   el.type = 'button';
   if (cell.not_out) el.classList.add('not-out');
+  if (cell.prelim) el.classList.add('prelim');     // from his line award, until AIMS has it
   if (cell.off) {
     const off = element('span', 'off');        // a day off, 2 AM to 2 AM
     off.className = 'off';
@@ -235,7 +237,8 @@ function cellFor(date, today) {
     el.lastChild.className = 't';
   }
   el.setAttribute('aria-label', `${dayName(date, { weekday: 'long', month: 'short', day: 'numeric' })}: `
-    + `${cell.off ? 'day off' : ''}${cell.off && words ? ', ' : ''}${words || (cell.off ? '' : 'home')}`);
+    + `${cell.off ? 'day off' : ''}${cell.off && words ? ', ' : ''}${words || (cell.off ? '' : 'home')}`
+    + (cell.prelim ? ' (preliminary, from the line award)' : ''));
   el.addEventListener('click', () => {
     pick(date);
     $('day').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -272,6 +275,7 @@ function minePanel(draft, drafting) {
   // What became of his last answer from the page (sent, updated…)
   $('mine-last').hidden = !mine.status;
   $('mine-last').textContent = mine.status ? `Last: ${mine.status.text} (${mine.status.when})` : '';
+  awardPanel();
   $('mine-waiting').hidden = !draft;
   $('mine-none').hidden = Boolean(draft);
   $('mine-none').textContent = `Nothing waiting for you. This is what ${mine.wife} has.`
@@ -337,15 +341,131 @@ async function answerOnPage(to, line, what) {
       ? `Done: ${mine.wife} gets it in a minute or two, and this page says so once it's sent.`
       : `Saved ("${line}"). ${mine.draft ? 'The corrected draft' : 'A draft with it'} shows here in a few minutes.`;
     doneFor = mine.draft ? mine.draft.id : null;
-    // Look for what it made: every 20 seconds for 5 minutes
-    clearInterval(newsTimer);
-    let looks = 0;
-    newsTimer = setInterval(() => {
-      refresh();
-      if (++looks >= 15) clearInterval(newsTimer);
-    }, 20000);
+    watchForNews();
   } catch (e) {
     $('mine-done').textContent = `Couldn't send your answer (${e.message}). Check the connection and try again.`;
+  }
+}
+
+// After something goes to the notifier: look for what it made, every 20
+// seconds for 5 minutes
+function watchForNews() {
+  clearInterval(newsTimer);
+  let looks = 0;
+  newsTimer = setInterval(() => {
+    refresh();
+    if (++looks >= 15) clearInterval(newsTimer);
+  }, 20000);
+}
+
+// His line award: read here, only his own line saved (with his code, like his
+// answers); the notifier puts it on the calendar as preliminary until AIMS has
+// that month, in a draft he Sends as usual
+const EMPLOYEE = 'award-employee';      // his employee number: finds his line; this phone only
+let awardLine = null;
+
+const monthName = month => new Date(`${month}-01T12:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+const shortDay = iso => new Date(`${iso}T12:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+
+function awardMessage(text) {
+  $('award-msg').hidden = !text;
+  $('award-msg').textContent = text || '';
+}
+
+function awardPanel() {
+  $('award').hidden = !mine.pay;            // saving needs his view's token
+  const list = mine.awards || [];
+  $('award-saved').hidden = !list.length;
+  $('award-saved').textContent = list.map(a => `${monthName(a.month)}: ${a.trips} trip${a.trips === 1 ? '' : 's'}, `
+    + `saved ${a.saved}`).join(' · ');
+  $('award-emp-row').hidden = Boolean(saved(EMPLOYEE));
+  $('lip-link').hidden = !mine.lip;
+  if (mine.lip) $('lip-link').href = mine.lip;
+}
+
+function pickAward() {
+  if (!saved(EMPLOYEE)) {
+    const number = $('award-emp').value.replace(/\D/g, '');
+    if (!number) {
+      $('award-emp-row').hidden = false;
+      awardMessage('Enter your employee number first.');
+      $('award-emp').focus();
+      return;
+    }
+    keep(EMPLOYEE, number);
+    $('award-emp-row').hidden = true;
+  }
+  awardMessage('');
+  $('award-file').click();
+}
+
+async function readAwardFile() {
+  const file = $('award-file').files[0];
+  $('award-file').value = '';
+  if (!file) return;
+  awardLine = null;
+  $('award-trips').hidden = $('award-save').hidden = true;
+  awardMessage('Reading the PDF…');
+  try {
+    const line = await readAward(file, saved(EMPLOYEE));
+    if (!line) {
+      awardMessage(`Employee number ${saved(EMPLOYEE)} isn't in that PDF. Check the number and try again.`);
+      $('award-emp').value = saved(EMPLOYEE);
+      forget(EMPLOYEE);
+      $('award-emp-row').hidden = false;
+      return;
+    }
+    if (!line.trips.length && !line.other.length) {
+      awardMessage(`Your line in ${monthName(line.month)} has no trips I could read.`);
+      return;
+    }
+    awardLine = line;
+    const minutes = line.trips.reduce((sum, t) => {
+      const [h, m] = (t.credit || '0:0').split(':').map(Number);
+      return sum + h * 60 + m;
+    }, 0);
+    // A trip carried in from the month before is already in AIMS
+    const carried = t => t.start < `${line.month}-01`;
+    const count = line.trips.filter(t => !carried(t)).length;
+    awardMessage(`${monthName(line.month)}: ${count} trip${count === 1 ? '' : 's'}`
+      + (minutes ? `, ${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')} credit` : '')
+      + `. Only this goes on the calendar, nothing else from the PDF.`);
+    $('award-trips').replaceChildren(...line.trips.map(t => element('li',
+      `${shortDay(t.start)}${t.end !== t.start ? ` – ${shortDay(t.end)}` : ''} · ${t.id}`
+      + `${t.places.length ? ` · ${t.places.join(', ')}` : ''} · ${t.report}–${t.release}`
+      + `${t.credit ? ` · ${t.credit.replace(/^0+(?=\d)/, '')}` : ''}`
+      + (carried(t) ? ' (carried in: already in AIMS)' : ''))),
+      ...line.other.map(a => element('li', `${shortDay(a.date)} · ${a.code} ${a.start}–${a.end}`)));
+    $('award-trips').hidden = false;
+    $('award-save').textContent = `Put ${monthName(line.month)} on the calendar`;
+    $('award-save').hidden = false;
+  } catch (e) {
+    awardMessage(`Couldn't read that PDF (${e.message}).`);
+  }
+}
+
+async function saveAward() {
+  if (!awardLine) return;
+  const key = fromBase64(saved(HIS_KEY).key);
+  const line = awardLine;
+  $('award-save').disabled = true;
+  awardMessage('Saving…');
+  try {
+    await update(mine.pay, mine.pay.answers || 'replies.json', async box => {
+      const list = box ? await open(box, key) : [];
+      list.push({ id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`, line,
+                  at: new Date().toISOString() });
+      return seal(list.slice(-30), key, (box && box.kdf) || draftBox.kdf);
+    }, 'Line award');
+    awardLine = null;
+    $('award-save').hidden = $('award-trips').hidden = true;
+    awardMessage(`Saved. In a few minutes a draft with ${monthName(line.month)} shows at the top `
+      + `(preliminary until AIMS has it). Send it to ${mine.wife} when it looks right.`);
+    watchForNews();
+  } catch (e) {
+    awardMessage(`Couldn't save it (${e.message}). Check the connection and try again.`);
+  } finally {
+    $('award-save').disabled = false;
   }
 }
 
@@ -595,6 +715,9 @@ $('zoom').addEventListener('click', () => {
 });
 // His buttons
 $('mine-send').addEventListener('click', () => reply('SEND', 'send'));
+$('award-pick').addEventListener('click', pickAward);
+$('award-file').addEventListener('change', readAwardFile);
+$('award-save').addEventListener('click', saveAward);
 $('mine-note').addEventListener('click', () => ask(
   $('mine-note').parentElement, `A note for ${mine.wife}, in her email as you type it`,
   'Your words', text => `note: ${text}`));
