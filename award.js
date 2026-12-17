@@ -89,7 +89,11 @@ export function parseLineCalendar(pages) {
       const bottom = li + 1 < labels.length ? labels[li + 1].y - 5.5 : gridBottom;
       const inRow = its.filter(i => i.y >= top && i.y < bottom && i.x > lab.x + 30);
       const m = /^(\d+)\s*\/\s*(\d+)$/.exec(lab.s);
-      const row = { label: lab.s, emp: m ? m[2] : null, trips: [], activities: [] };
+      // The line value printed under the label ('Cr:082:18'): the month's PPE
+      // threshold (Alex, Dec 16). Only that is read from those lines
+      const info = its.filter(i => Math.abs(i.x - lab.x) < 2 && i.y > lab.y && i.y < bottom).map(i => i.s).join(' ');
+      const value = /Cr:\s*(\d{2,3}:\d{2})/.exec(info);
+      const row = { label: lab.s, emp: m ? m[2] : null, credit: value ? value[1] : null, trips: [], activities: [] };
       for (const idIt of inRow) {
         if (!/^[A-Z0-9]{3,6}$/.test(idIt.s)) continue;
         const pos = inRow.find(i => /^(CA|FO|FA)$/.test(i.s) && Math.abs(i.y - idIt.y - 6) < 1.5 && Math.abs(i.x - idIt.x) < 4);
@@ -131,7 +135,8 @@ export function parseLineCalendar(pages) {
 
 const pad = n => String(n).padStart(2, '0');
 
-// His row as the notifier keeps it: {month: '2027-01', trips: [{id, start,
+// His row as the notifier keeps it: {month: '2027-01', credit: '082:18' (the
+// line value), trips: [{id, start,
 // report, end, release, credit, places}], other: [{code, date, start, end}]}
 // — dates of the day columns, carried-in / carried-out trips by their dates
 export function lineFrom(title, row) {
@@ -159,7 +164,7 @@ export function lineFrom(title, row) {
     trips.push({ id: t.id, start, report: t.report, end, release: t.release, credit: t.credit || '', places: t.labels });
   }
   const other = row.activities.map(a => ({ code: a.code, date: iso(year, month0, a.day), start: a.start, end: a.end }));
-  return { month: `${year}-${pad(month0 + 1)}`, trips, other };
+  return { month: `${year}-${pad(month0 + 1)}`, credit: row.credit || '', trips, other };
 }
 
 // The award PDF (a File) -> {line: his line for the notifier, lip: what his
