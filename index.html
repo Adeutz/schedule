@@ -187,6 +187,13 @@
   .cell .bar { position: absolute; top: 0; bottom: 0; border-radius: 2px; min-width: 3px; }
   .bar.work { background: #256abf; }
   .bar.stay { background: #86b6ef; }
+  .bar.away { background: #5b93d9; }
+  .cell.prelim { border: 1.5px dashed var(--muted); }
+  .award summary { font-weight: 600; }
+  .award .chips { margin-top: 10px; }
+  .award a.chip { text-decoration: none; display: inline-flex; align-items: center; }
+  .award #award-emp { margin-bottom: 4px; }
+  .award ul { padding-left: 18px; }
   .bar.drop { opacity: .35; }
   .bar.trade { background-image: repeating-linear-gradient(45deg, transparent 0 3px, rgba(255,255,255,.55) 3px 5px); }
   .bar.oncall { background: #eda100; top: 2px; bottom: 2px; }
@@ -338,6 +345,21 @@
     <p class="sub" id="mine-none"></p>
     <p class="sub mine-last" id="mine-last" hidden></p>
     <p class="done" id="mine-done" hidden></p>
+    <details class="award" id="award">
+      <summary>Line award &amp; LIP</summary>
+      <p class="sub" id="award-saved" hidden></p>
+      <div id="award-emp-row" hidden>
+        <label for="award-emp">Your employee number</label>
+        <input id="award-emp" inputmode="numeric" autocomplete="off" spellcheck="false">
+        <p class="sub">Only to find your line in the PDF. It stays on this phone.</p>
+      </div>
+      <div class="chips"><button class="chip" id="award-pick" type="button">Add a line award PDF…</button>
+        <a class="chip" id="lip-link" target="_blank" rel="noopener" hidden>LIP Trip Calendar ↗</a></div>
+      <input type="file" id="award-file" accept="application/pdf,.pdf" hidden>
+      <p class="done" id="award-msg" hidden></p>
+      <ul id="award-trips" hidden></ul>
+      <button class="go" id="award-save" type="button" hidden></button>
+    </details>
   </section>
   <h1 id="title"></h1>
   <p class="sub" id="span"></p>
