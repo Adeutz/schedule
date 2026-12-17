@@ -151,7 +151,8 @@ export function monthItems(month, pay, entries, whatIfs = []) {
     if (item.entered && !orphan && item.premium > 100 && item.carry > 0) {
       items.push({ id: `ppex:${trip.id}`, kind: 'extra', label: `${trip.trip} PPE carryover`, date: trip.start,
                    credit: round2(item.carry * (item.premium - 100) / 100), premium: null, perDiem: 0, days: null,
-                   entered: true, orphan: false, auto: true });
+                   entered: true, orphan: false, auto: true,
+                   ppe: { hours: item.carry, premium: item.premium, trip: trip.trip } });
     }
   };
   for (const trip of onCalendar) {
@@ -220,7 +221,8 @@ export function monthItems(month, pay, entries, whatIfs = []) {
     if (w.premium > 100 && carry > 0) {
       items.push({ id: `ppex:${w.id}`, kind: 'extra', label: `${w.label || 'What if'} PPE carryover`, date: w.date,
                    credit: round2(carry * (w.premium - 100) / 100), premium: null, perDiem: 0, days: null,
-                   entered: true, orphan: false, auto: true, whatIf: true, whatIfId: w.id });
+                   entered: true, orphan: false, auto: true, whatIf: true, whatIfId: w.id,
+                   ppe: { hours: carry, premium: w.premium, trip: w.replaces ? `what-if swap for ${w.replacesLabel || 'a trip'}` : 'what-if pickup' } });
     }
   }
   // A swapped trip is out, with its PPE carryover, and its last days next month
@@ -351,6 +353,12 @@ export function monthPay(month, items, entries) {
   const tripCredit = flown.reduce((s, i) => s + i.credit, 0);
   return {
     month, credit, extras, straight, rate, gross, perDiem, takeHome, itemPay, daysWorked: daysWorked(month, items),
+    // Each extra on its own, as his pay report lists them: a PPE carryover
+    // with its trip, hours and premium (ppe), or a line he added (HSM/SORT…)
+    extraList: counted.filter(i => i.kind === 'extra')
+      .map(i => ({ id: i.id, label: i.label, credit: i.credit, ppe: i.ppe || null, whatIf: Boolean(i.whatIf) })),
+    // Last month's trips' days paid here (straight time, in the total credit)
+    carryIn: round2(counted.filter(i => i.kind === 'carry' || i.carried).reduce((s, i) => s + i.credit, 0)),
     afterExpenses: takeHome - (settings.expenses ?? 0),
     yearPace: gross * 12,
     ppe: { threshold: threshold.value, thresholdFrom: threshold.from, premiumCredit, payable,
