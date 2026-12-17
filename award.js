@@ -89,7 +89,7 @@ export function parseLineCalendar(pages) {
       const bottom = li + 1 < labels.length ? labels[li + 1].y - 5.5 : gridBottom;
       const inRow = its.filter(i => i.y >= top && i.y < bottom && i.x > lab.x + 30);
       const m = /^(\d+)\s*\/\s*(\d+)$/.exec(lab.s);
-      const row = { emp: m ? m[2] : null, trips: [], activities: [] };
+      const row = { label: lab.s, emp: m ? m[2] : null, trips: [], activities: [] };
       for (const idIt of inRow) {
         if (!/^[A-Z0-9]{3,6}$/.test(idIt.s)) continue;
         const pos = inRow.find(i => /^(CA|FO|FA)$/.test(i.s) && Math.abs(i.y - idIt.y - 6) < 1.5 && Math.abs(i.x - idIt.x) < 4);
@@ -162,7 +162,9 @@ export function lineFrom(title, row) {
   return { month: `${year}-${pad(month0 + 1)}`, trips, other };
 }
 
-// The award PDF (a File) -> his line, found by his employee number
+// The award PDF (a File) -> {line: his line for the notifier, lip: what his
+// LIP Trip Calendar takes when he pastes it (his row as it reads the PDF, no
+// names)}, found by his employee number; null when it isn't in the PDF
 export async function readAward(file, employee) {
   const lib = await pdfjs();
   const pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
@@ -170,5 +172,8 @@ export async function readAward(file, employee) {
   if (!rows.length) throw new Error("this doesn't look like a line award (no pilots' lines in it)");
   const row = rows.find(r => r.emp === String(employee).trim());
   if (!row) return null;
-  return lineFrom(title, row);
+  const line = lineFrom(title, row);
+  // For LIP: his row and the open lines ('Open-12', no names), never anyone else's
+  const open = rows.filter(r => !r.emp && /^Open-\d+$/i.test(r.label));
+  return { line, lip: { lipLine: 1, month: line.month, title, row, open } };
 }
