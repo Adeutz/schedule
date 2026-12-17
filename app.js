@@ -13,7 +13,7 @@
 // picked shows what it pays, and the month's pay comes below it — see
 // payview.js.
 import { words, fromBase64, toBase64, keyFor, open, seal } from './crypto.js';
-import { update } from './github.js';
+import { update, readRaw } from './github.js';
 import { dayAt, isoDate, firstPick, monthDays, monthsOf } from './days.js';
 import { mailto, dayButtons } from './reply.js';
 import { showPay, payFocus, hidePay, reloadPay } from './payview.js';
@@ -68,6 +68,13 @@ function screen(name) {
 
 // One of the page's files; null when it isn't there (draft.json before his code is set)
 async function fetchFile(name) {
+  // His phone, once open: straight from GitHub (the page's copy lags a minute
+  // or two behind what the notifier just put up); the page's copy if that fails
+  if (mine && mine.pay) {
+    try {
+      return await readRaw(mine.pay, name);
+    } catch {}
+  }
   const response = await fetch(`${name}?t=${Date.now()}`, { cache: 'no-store' });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
