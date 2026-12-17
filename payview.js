@@ -409,9 +409,11 @@ function summary(p) {
   const t = p.ppe;
   const row = (label, value, cls) => h('div', { class: `sum-row${cls ? ` ${cls}` : ''}` },
     h('span', {}, ...[].concat(label)), h('span', { class: 'sum-v', text: value }));
-  // A month without its own threshold uses the last one set, and says whose
+  // A month without its own threshold uses the last one set, and says whose;
+  // one from his line award says so (its line value)
+  const fromAward = !t.thresholdFrom && ((entries.months || {})[month] || {}).threshold_from === 'award';
   const threshold = [t.threshold == null ? 'Threshold (not set)'
-    : `Threshold${t.thresholdFrom ? ` (using ${shortMonth(t.thresholdFrom)}'s)` : ''}`];
+    : `Threshold${t.thresholdFrom ? ` (using ${shortMonth(t.thresholdFrom)}'s)` : fromAward ? ' (line value)' : ''}`];
   if (canEdit()) {
     threshold.push(' ', h('button', { class: 'link', type: 'button', onclick: () => openForm({ key: 'threshold', scope: 'list' }) },
       t.threshold == null || t.thresholdFrom ? `Set ${shortMonth(month)}'s` : 'Change'));
@@ -590,7 +592,11 @@ function form(what) {
       e.preventDefault();
       try {
         const v = hours('threshold', 'Threshold', true);
-        save(all => { monthEntry(all, month).threshold = Math.round(v * 100) / 100; });
+        save(all => {                    // his own now, not the award's line value
+          const e = monthEntry(all, month);
+          e.threshold = Math.round(v * 100) / 100;
+          delete e.threshold_from;
+        });
       } catch (err) { fail(err.message); }
     };
     return f;
