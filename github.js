@@ -30,6 +30,18 @@ export async function readFile(edit, file) {
   return { data: JSON.parse(atob(body.content.replace(/\s/g, ''))), sha: body.sha };
 }
 
+// A file's newest content as GitHub has it, any size (raw), or null if none:
+// how his phone reads the schedule, so what the notifier just put up shows at
+// once — the page's own copy follows a minute or two later (Dec 16)
+export async function readRaw(edit, file) {
+  const response = await fetch(url(edit, file), { headers: { ...headers(edit), Accept: 'application/vnd.github.raw' },
+                                                  cache: 'no-store' });
+  if (response.status === 404) return null;
+  if (response.status === 401 || response.status === 403) throw refused(response.status);
+  if (!response.ok) throw new GitHubError(response.status, `GitHub said ${response.status}`);
+  return response.json();
+}
+
 // Saves `data` over the version read (sha; null for a new file). Throws
 // GitHubError: 409 or 422 when the file changed meanwhile
 export async function writeFile(edit, file, data, sha, message = 'Update') {
