@@ -173,7 +173,8 @@ function render() {
   if (monthly) drawMonth();
   if (monthly && payData) {
     showPay({ section: $('paysec'), dayBox: $('day-pay'), payData, month, date: picked, goTo,
-              context: { herKey: saved(KEY), kdf: payBox.kdf, edit: (mine && mine.pay) || null } });
+              context: { herKey: saved(KEY), kdf: payBox.kdf, edit: (mine && mine.pay) || null,
+                         hisKey: mine ? saved(HIS_KEY) : null } });
   } else {
     hidePay();
   }
