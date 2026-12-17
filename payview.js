@@ -168,6 +168,7 @@ export function payFocus(m, d) {
 export function hidePay() {
   if (el) el.hidden = true;
   if (dayEl) dayEl.hidden = true;
+  topStat();
 }
 
 // Back on screen: his newest entries (her phone sees what he typed meanwhile)
@@ -188,14 +189,31 @@ function computed(m) {
   return { items, p, pw };
 }
 
+// The month's paid straight time up with the calendar's totals, for a quick
+// look (Alex, Dec 16); the spreadsheet's credit for months before the app's
+function topStat() {
+  const box = document.getElementById('stat-pay-box');
+  if (!box) return;
+  let value = null;
+  if (el && !el.hidden && entries && month) {
+    const old = (entries.history || {})[month];
+    value = month >= trackFrom() ? computed(month).p.straight : old && old.credit != null ? old.credit : null;
+  }
+  box.hidden = value == null;
+  box.parentElement.classList.toggle('five', value != null);
+  if (value != null) document.getElementById('stat-pay').textContent = hrs(value);
+}
+
 function draw() {
   if (!el) return;
   el.hidden = false;
   if (!entries) {
     el.replaceChildren(h('p', { class: 'sub', text: 'Pay isn\'t set up yet: the notifier starts it within 15 minutes.' }));
     if (dayEl) dayEl.hidden = true;
+    topStat();
     return;
   }
+  topStat();
   drawDay();
   el.replaceChildren(...[
     monthSection(),
@@ -391,10 +409,12 @@ function summary(p) {
   const t = p.ppe;
   const row = (label, value, cls) => h('div', { class: `sum-row${cls ? ` ${cls}` : ''}` },
     h('span', {}, ...[].concat(label)), h('span', { class: 'sum-v', text: value }));
-  const threshold = [t.threshold == null ? 'Threshold (not set)' : `Threshold${t.thresholdFrom ? ` (from ${shortMonth(t.thresholdFrom)})` : ''}`];
+  // A month without its own threshold uses the last one set, and says whose
+  const threshold = [t.threshold == null ? 'Threshold (not set)'
+    : `Threshold${t.thresholdFrom ? ` (using ${shortMonth(t.thresholdFrom)}'s)` : ''}`];
   if (canEdit()) {
     threshold.push(' ', h('button', { class: 'link', type: 'button', onclick: () => openForm({ key: 'threshold', scope: 'list' }) },
-      t.threshold == null || t.thresholdFrom ? 'Set it' : 'Change'));
+      t.threshold == null || t.thresholdFrom ? `Set ${shortMonth(month)}'s` : 'Change'));
   }
   const extras = p.extras ? [row('Extra pay (HSM/SORT, carryover…)', `+${hrs(p.extras)}`)] : [];
   const box = h('div', { class: 'pay-sum' },
@@ -784,21 +804,25 @@ function yearSection() {
 // days worked, and per month days worked, nights away and time away
 function workStatsBox() {
   let span = 'ytd';
-  try { span = localStorage.getItem(SPAN) === '365' ? '365' : 'ytd'; } catch {}
+  try { span = localStorage.getItem(SPAN) === '12' ? '12' : 'ytd'; } catch {}
   const now = new Date();
   const w = workStats(pay, span, new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())));
   const pick = which => () => { try { localStorage.setItem(SPAN, which); } catch {} draw(); };
+  const [y, mo, d] = w.end.split('-').map(Number);
+  const through = new Date(y, mo, 0).getDate() === d                  // a month's last day
+    ? `the end of ${new Date(y, mo - 1, 15).toLocaleDateString('en-US', { month: 'long' })}` : dayName(w.end);
   return h('section', { class: 'pay-work' },
     h('div', { class: 'pay-head' }, h('h2', { text: 'Work stats' }),
       h('div', { class: 'seg pay-units' },
         h('button', { type: 'button', 'aria-pressed': String(span === 'ytd'), onclick: pick('ytd') }, 'Year to date'),
-        h('button', { type: 'button', 'aria-pressed': String(span === '365'), onclick: pick('365') }, 'Last 365 days'))),
+        h('button', { type: 'button', 'aria-pressed': String(span === '12'), onclick: pick('12') }, 'Last 12 months'))),
     h('div', { class: 'stats' },
       stat(String(w.worked), 'Days worked'),
       stat(num(w.perMonth.worked, 1), 'Days worked / month'),
       stat(num(w.perMonth.nights, 1), 'Nights away / month'),
       stat(hhmm(w.perMonth.tafh), 'Time away / month')),
-    h('p', { class: 'sub', text: `${dayName(w.start)}, ${w.start.slice(0, 4)} – today, from your calendar. Days worked: trips (layover days too), `
+    h('p', { class: 'sub', text: `${dayName(w.start)}, ${w.start.slice(0, 4)} – ${through} (as far as AIMS has your schedule), `
+      + 'from your calendar. Days worked: trips (layover days too), '
       + 'sim and ground school, not TRP or reserve sitting. A night away: on a trip at 3 AM. Time away: door to door, '
       + 'with the deviations and times home you mark on the schedule.' }),
     w.start < '2026-12-01' ? h('p', { class: 'sub pay-warn-soft', text: 'Before December 2026, trips count as scheduled: deviations home '
