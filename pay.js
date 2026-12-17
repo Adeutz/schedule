@@ -381,16 +381,22 @@ export function yearTotals(year, rows, entries) {
   };
 }
 
-// Work stats (Alex, Dec 16), year to date or the last 365 days, from each
-// past day the notifier worked out from the calendar (pay.json's 'days':
-// {date: [minutes away, night away 0/1, worked 0/1]}): days worked, and per
-// month, days worked, nights away and time away from home
+// Work stats from each day the notifier worked out from the calendar
+// (pay.json's 'days': {date: [minutes away, night away 0/1, worked 0/1]}):
+// days worked, and per month, days worked, nights away and time away from
+// home, over a span (Alex, Dec 16):
+// 'ytd' from Jan 1 to the end of what AIMS has published (that month's end,
+// not today; never past Dec 31), or '12' the last 12 months, this month
+// included, to its end. pay.days runs through the last day AIMS has. Months
+// for the averages are calendar months (a part month as its share).
 export function workStats(pay, mode, today) {
-  const end = today.toISOString().slice(0, 10);
-  const from = new Date(today);
-  if (mode === 'ytd') from.setUTCMonth(0, 1);
-  else from.setUTCDate(from.getUTCDate() - 364);
-  const start = from.toISOString().slice(0, 10);
+  const iso = d => d.toISOString().slice(0, 10);
+  const days = Object.keys(pay.days || {}).sort();
+  const known = days.length ? days[days.length - 1] : iso(today);
+  const year = today.getUTCFullYear(), m0 = today.getUTCMonth();
+  const start = mode === 'ytd' ? `${year}-01-01` : iso(new Date(Date.UTC(year, m0 - 11, 1)));
+  const last = mode === 'ytd' ? `${year}-12-31` : iso(new Date(Date.UTC(year, m0 + 1, 0)));
+  const end = known < last ? (known < iso(today) ? iso(today) : known) : last;
   let minutes = 0, nights = 0, worked = 0, counted = 0;
   for (const [day, [away, night, work]] of Object.entries(pay.days || {})) {
     if (day < start || day > end) continue;
@@ -399,9 +405,10 @@ export function workStats(pay, mode, today) {
     worked += work;
     counted++;
   }
-  const span = Math.round((today - from) / 864e5) + 1;
-  const months = mode === 'ytd' ? span / (365 / 12) : 12;
-  return { start, end, days: span, counted, worked, nights, tafh: minutes / 60,
+  const a = new Date(`${start}T00:00Z`), z = new Date(`${end}T00:00Z`);
+  const inMonth = new Date(Date.UTC(z.getUTCFullYear(), z.getUTCMonth() + 1, 0)).getUTCDate();
+  const months = (z.getUTCFullYear() - a.getUTCFullYear()) * 12 + z.getUTCMonth() - a.getUTCMonth() + z.getUTCDate() / inMonth;
+  return { start, end, days: Math.round((z - a) / 864e5) + 1, counted, worked, nights, tafh: minutes / 60, months,
            perMonth: { worked: worked / months, nights: nights / months, tafh: minutes / 60 / months } };
 }
 
