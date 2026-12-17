@@ -181,12 +181,22 @@ export async function reloadPay() {
 }
 
 // ── Showing it ──────────────────────────────────────────────────────────────
+// (last month's what-ifs too: one running into this month brings its last
+// days here, and a swap takes out the swapped trip's last days here)
 function computed(m) {
-  const whatIfs = whatIfsFor(m);
-  const items = monthItems(m, pay, entries, whatIfs);
-  const p = monthPay(m, items.filter(i => i.kind !== 'whatif'), entries);
-  const pw = whatIfs.length ? monthPay(m, items.filter(i => !i.swappedOut), entries) : null;
+  const items = monthItems(m, pay, entries, [...whatIfsFor(prevMonth(m)), ...whatIfsFor(m)]);
+  const p = monthPay(m, items.filter(i => i.kind !== 'whatif' && !i.whatIf), entries);
+  const any = items.some(i => i.kind === 'whatif' || i.swappedOut);
+  const pw = any ? monthPay(m, items.filter(i => !i.swappedOut), entries) : null;
   return { items, p, pw };
+}
+
+// The what-ifs this month's pay has in it: its own, and last month's that
+// reach into it
+function whatIfsIn(items) {
+  const ids = new Set(items.map(i => i.whatIfId || i.swappedBy).filter(Boolean));
+  const before = whatIfsFor(prevMonth(month)).filter(w => ids.has(w.id));
+  return [...before.map(w => ({ ...w, before: true })), ...whatIfsFor(month)];
 }
 
 // The month's paid straight time up with the calendar's totals, for a quick
@@ -291,7 +301,7 @@ function monthSection() {
   if (p.missing) box.append(h('p', { class: 'sub pay-warn', text: `${p.missing} still need${p.missing > 1 ? '' : 's'} credit (TRP and the like can't be estimated).` }));
   if (p.estimates) box.append(h('p', { class: 'sub', text: `${p.estimates} trip${p.estimates > 1 ? 's are' : ' is'} estimated from the calendar (est.)`
     + (canEdit() ? '; tap one to enter its real credit.' : '.') }));
-  box.append(pw ? compare(p, pw) : summary(p));
+  box.append(pw ? compare(p, pw, items) : summary(p));
   box.append(h('ul', { class: 'paylist' }, items.map(i => itemRow(i, p, pw, 'list'))));
   if (editing && editing.scope === 'list' && editing.key === 'new') box.append(form(editing));
   if (canEdit()) {
@@ -350,14 +360,21 @@ function taxDetails(taxed) {
 // A what-if, in words
 function whatIfWords(w) {
   const premium = w.premium ? ` at ${w.premium}%` : '';
-  return w.replaces
-    ? `Swap ${w.replacesLabel || 'the trip'}${w.replacesCredit != null ? ` (${hrs(w.replacesCredit)})` : ''} for ${hrs(w.credit)}${premium}`
-    : `Pick up ${hrs(w.credit)}${premium} on ${dayName(w.date)}`;
+  const days = w.days > 1 ? `, ${num(w.days)} days` : '';
+  const words = w.replaces
+    ? `Swap ${w.replacesLabel || 'the trip'}${w.replacesCredit != null ? ` (${hrs(w.replacesCredit)})` : ''} for ${hrs(w.credit)}${premium}${days}`
+    : `Pick up ${hrs(w.credit)}${premium}${days} on ${dayName(w.date)}`;
+  return w.before ? `${shortMonth(w.date.slice(0, 7))}: ${words} (its days in ${shortMonth(month)})` : words;
 }
 
+// Clears the what-ifs this month shows: its own, and last month's reaching into it
 function clearWhatIfs() {
   const all = savedWhatIfs();
+  const before = prevMonth(month);
+  const reaching = new Set(whatIfsIn(computed(month).items).filter(w => w.before).map(w => w.id));
   delete all[month];
+  if (all[before]) all[before] = all[before].filter(w => !reaching.has(w.id));
+  if (all[before] && !all[before].length) delete all[before];
   keepWhatIfs(all);
   editing = null;
   status = '';
@@ -366,7 +383,7 @@ function clearWhatIfs() {
 
 // With what-ifs: the pay summary as Now, What if and the change — is the
 // pickup (or the swap) worth it? (Alex, Dec 16)
-function compare(p, pw) {
+function compare(p, pw, items) {
   const sign = (n, show) => `${n < -1e-9 ? '−' : '+'}${show(Math.abs(n))}`;
   const line = (label, now, then, change, cls) => h('div', { class: `sum-row four${cls ? ` ${cls}` : ''}` },
     h('span', { text: label }), h('span', { class: 'sum-v', text: now }), h('span', { class: 'sum-v', text: then }),
@@ -377,13 +394,14 @@ function compare(p, pw) {
   const gain = pw.takeHome - p.takeHome;
   return h('div', { class: 'pay-sum compare' },
     h('p', { class: 'sum-title', text: 'What if' }),
-    h('ul', { class: 'whatif-list' }, whatIfsFor(month).map(w => h('li', { text: whatIfWords(w) }))),
+    h('ul', { class: 'whatif-list' }, whatIfsIn(items).map(w => h('li', { text: whatIfWords(w) }))),
     h('div', { class: 'sum-row four sum-head' }, h('span', {}), h('span', { class: 'sum-v', text: 'Now' }),
       h('span', { class: 'sum-v', text: 'What if' }), h('span', { class: 'sum-v', text: 'Change' })),
     hours('Total credit', p.credit, pw.credit),
     hours('PP eligible', p.ppe.premiumCredit, pw.ppe.premiumCredit),
     hours('Premium paid', p.ppe.extra, pw.ppe.extra),
     hours('Trapped PPE', p.ppe.trapped, pw.ppe.trapped, 'trapped-c'),
+    p.extras || pw.extras ? hours('PPE carryover, extra pay', p.extras, pw.extras) : null,
     hours('Straight time', p.straight, pw.straight, 'total'),
     dollars('Gross', p.gross, pw.gross),
     ...(() => {
@@ -454,7 +472,8 @@ function itemRow(item, p, pw, where) {
   const trip = item.trip || {};
   const title = h('span', { class: 'pay-what' }, h('b', { text: item.label }),
     trip.allday && trip.name ? h('span', { class: 'sub', text: trip.name }) : null,
-    item.kind === 'whatif' ? h('span', { class: 'tag', text: 'what if' }) : null,
+    item.kind === 'whatif' || item.whatIf ? h('span', { class: 'tag', text: 'what if' }) : null,
+    item.carried ? h('span', { class: 'tag', text: `from ${shortMonth(item.entryMonth)}` }) : null,
     item.swappedOut ? h('span', { class: 'tag warn', text: 'swapped out (what if)' }) : null,
     item.kind === 'extra' && !item.auto ? h('span', { class: 'tag', text: 'extra pay' }) : null,
     item.kind === 'carry' ? h('span', { class: 'tag', text: `from ${shortMonth(item.entryMonth)}` }) : null,
@@ -466,8 +485,10 @@ function itemRow(item, p, pw, where) {
     sub = `${trip.when}${trip.days > 1 ? ` · ${trip.days} days` : ''}${trip.route ? ` · ${trip.route}` : ''}`;
     if (trip.crosses) sub += ` · ${trip.days_here} of ${trip.days} days paid in ${shortMonth(month)}`;
     if (where === 'day' && trip.start !== date) sub += ` · pay counted ${dayName(trip.start)}`;
-  } else if (item.kind === 'carry') {
+  } else if (item.kind === 'carry' || item.carried) {
     sub = `Its last ${item.days > 1 ? `${item.days} days` : 'day'}, at straight time (premium paid in ${shortMonth(item.entryMonth)})`;
+  } else if (item.kind === 'whatif' && item.carry > 0) {
+    sub = `${item.days} of ${item.total} days paid in ${shortMonth(month)} · ${hrs(item.whole)} in all`;
   } else if (item.auto) {
     sub = `Premium on its days in ${shortMonth(nextMonth(month))}, paid now`;
   } else if (where === 'list' && item.date) {
@@ -475,7 +496,7 @@ function itemRow(item, p, pw, where) {
   } else if (item.days) {
     sub = `${num(item.days)} days`;
   }
-  const earned = (item.kind === 'whatif' ? (pw || {}).itemPay || {} : p.itemPay)[item.id];
+  const earned = (item.kind === 'whatif' || item.whatIf ? (pw || {}).itemPay || {} : p.itemPay)[item.id];
   // The credit big at the right edge, where it's quick to check against his
   // pay app (Alex, Dec 16); premium, per diem and what it pays under it
   const has = item.entered || item.estimated;
@@ -484,9 +505,10 @@ function itemRow(item, p, pw, where) {
   const figure = has
     ? [h('b', { class: 'fig-h', text: `${item.entered ? '' : '~'}${hrs(item.credit)}` }), details ? h('small', { text: details }) : null]
     : [h('span', { text: canEdit() ? 'Enter credit' : 'No credit yet' })];
-  const editable = canEdit() && !item.auto;
+  // (a what-if carried in from last month is changed there)
+  const editable = canEdit() && !item.auto && !item.carried;
   const row = h(editable ? 'button' : 'div', {
-    class: `pay-row${item.entered ? '' : item.estimated ? ' est' : ' empty'}${item.kind === 'whatif' ? ' whatif' : ''}`,
+    class: `pay-row${item.entered ? '' : item.estimated ? ' est' : ' empty'}${item.kind === 'whatif' || item.whatIf ? ' whatif' : ''}`,
     type: editable ? 'button' : null,
     onclick: editable ? () => edit(item, where) : null },
   h('span', { class: 'pay-left' }, title, sub ? h('small', { text: sub }) : null),
@@ -699,6 +721,10 @@ function whatIfForm(what) {
   f.append(premium);
   f.append(field('Per diem ($, optional)', 'per_diem', old && old.per_diem ? old.per_diem : '', '0'));
   f.append(field('Days (optional)', 'days', old && old.days != null ? old.days : '', swap ? String(swap.days || 1) : '1'));
+  if (Number((what.date || (old && old.date) || '').slice(8)) >= 24) {
+    f.append(h('p', { class: 'sub', text: `Days past ${shortMonth(month)}'s end are paid like your trips: `
+      + `their premium now as PPE carryover, their straight time in ${shortMonth(nextMonth(month))}.` }));
+  }
   f.append(errors, h('div', { class: 'row' },
     h('button', { class: 'go', type: 'submit' }, 'Calculate'),
     old ? h('button', { class: 'chip', type: 'button', onclick: () => remove(what) }, 'Delete') : null,
