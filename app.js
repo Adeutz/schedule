@@ -41,6 +41,7 @@ let doneFor;                    // the draft his last reply answered (null: none
 let newsTimer = null;           // after an answer from the page: looking for what it made
 let view = 'weeks';             // the picture of the weeks, or the month view
 let month = null;               // '2026-12': the month the month view shows
+let comingDays = new Set();     // days his changes on their way touch (outlined)
 
 function saved(name) {
   try {
@@ -192,6 +193,7 @@ function drawMonth() {
   $('cal-part').textContent = part;
 
   const today = isoDate(new Date());
+  comingDays = mine ? pendingDates() : new Set();
   $('cal-grid').replaceChildren(...monthDays(year, number).map(date => cellFor(date, today)));
   payFocus(month, picked);
 }
@@ -223,6 +225,7 @@ function cellFor(date, today) {
   el.type = 'button';
   if (cell.not_out) el.classList.add('not-out');
   if (cell.prelim) el.classList.add('prelim');     // from his line award, until AIMS has it
+  if (comingDays.has(date)) el.classList.add('pending');   // his change on its way
   if (cell.off) {
     const off = element('span', 'off');        // a day off, 2 AM to 2 AM
     off.className = 'off';
@@ -282,6 +285,7 @@ function minePanel(draft, drafting) {
   // What became of his last answer from the page (sent, updated…)
   $('mine-last').hidden = !mine.status;
   $('mine-last').textContent = mine.status ? `Last: ${mine.status.text} (${mine.status.when})` : '';
+  showPending();
   awardPanel();
   $('mine-waiting').hidden = !draft;
   $('mine-none').hidden = Boolean(draft);
@@ -316,12 +320,13 @@ function answering() {
 }
 
 // His answer to the draft: straight to the page's repo when his view can
-// write there, else written in Mail for him to send
-function reply(line, what) {
+// write there, else written in Mail for him to send. info: {words, date,
+// label} — what it says in plain words, for showing it at once
+function reply(line, what, info) {
   const to = answering() || mine.draft;
   closeAsk();
   if (mine.pay) {
-    answerOnPage(to, line, what);
+    answerOnPage(to, line, what, info);
     return;
   }
   location.href = mailto(mine.to, to.subject, `${line}\n`);
@@ -332,37 +337,88 @@ function reply(line, what) {
   doneFor = mine.draft ? mine.draft.id : null;
 }
 
-async function answerOnPage(to, line, what) {
+async function answerOnPage(to, line, what, info) {
   const number = Number((/#(\d+)/.exec(to.subject) || [])[1]);
   const key = fromBase64(saved(HIS_KEY).key);
-  $('mine-done').textContent = 'Sending your answer…';
-  $('mine-done').hidden = false;
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  // Shown at once, before GitHub or the notifier has it (his ask, Dec 16)
+  const item = { id, line, at: Date.now(), saved: false, date: (info && info.date) || null, label: (info && info.label) || null,
+                 words: (info && info.words) || (what === 'send' ? `Send to ${mine.wife}` : line) };
+  pending.push(item);
+  pendingChanged();
+  $('mine-done').hidden = true;
   try {
     await update(mine.pay, mine.pay.answers || 'replies.json', async box => {
       const list = box ? await open(box, key) : [];
-      list.push({ id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`, draft: number,
-                  text: line, at: new Date().toISOString() });
+      list.push({ id, draft: number, text: line, at: new Date().toISOString() });
       return seal(list.slice(-30), key, (box && box.kdf) || draftBox.kdf);
     }, 'Answer');
-    $('mine-done').textContent = what === 'send'
-      ? `Done: ${mine.wife} gets it in a minute or two, and this page says so once it's sent.`
-      : `Saved ("${line}"). ${mine.draft ? 'The corrected draft' : 'A draft with it'} shows here in a few minutes.`;
+    item.saved = true;
+    pendingChanged();
     doneFor = mine.draft ? mine.draft.id : null;
     watchForNews();
   } catch (e) {
-    $('mine-done').textContent = `Couldn't send your answer (${e.message}). Check the connection and try again.`;
+    pending = pending.filter(p => p !== item);
+    pendingChanged();
+    $('mine-done').textContent = `Couldn't save “${item.words}” (${e.message}). Check the connection and try again.`;
+    $('mine-done').hidden = false;
   }
 }
 
-// After something goes to the notifier: look for what it made, every 20
-// seconds for 5 minutes
+// His answers on their way: kept on this phone until the notifier says it
+// has acted on them (his view's 'done'), so what he just did shows at once —
+// a list at the top, the days outlined, the buttons he tapped ticked
+const PENDING = 'pending-answers';
+let pending = (saved(PENDING) || []).filter(p => p && p.id);
+
+function pendingChanged() {
+  keep(PENDING, pending);
+  showPending();
+  if (data && picked) pick(picked);                  // the day, its buttons, the calendar
+}
+
+function prunePending() {
+  const done = new Set((mine && mine.done) || []);
+  const stale = Date.now() - 15 * 60e3;             // never acted on (an old draft…): let go
+  const left = pending.filter(p => !done.has(p.id) && p.at > stale);
+  if (left.length !== pending.length) {
+    pending = left;
+    keep(PENDING, pending);
+  }
+}
+
+function showPending() {
+  const list = $('mine-pending');
+  list.hidden = !pending.length || !mine;
+  list.replaceChildren(...(pending.length ? [element('li', 'Your changes:')] : []),
+    ...pending.map(p => element('li', `${p.words} · ${!p.saved ? 'saving…'
+      : p.line === 'SEND' ? 'saved, going out within a minute…' : 'saved, updating the draft…'}`)));
+  if (pending.length) list.firstChild.className = 'pending-head';
+}
+
+// The days his waiting answers touch: a trip's days, or the day itself
+function pendingDates(list = pending) {
+  const acts = (answering() || mine && (mine.draft || mine.hers) || {}).actions || {};
+  const out = new Set();
+  for (const p of list) {
+    if (p.label) {
+      for (const [date, act] of Object.entries(acts)) if (act.trips.some(([label]) => label === p.label)) out.add(date);
+    }
+    if (p.date && !p.label) out.add(p.date);
+  }
+  return out;
+}
+
+// After something goes to the notifier: look for what it made — every 5
+// seconds (only a changed file downloads) until his changes are in, up to 5 min
 function watchForNews() {
   clearInterval(newsTimer);
   let looks = 0;
   newsTimer = setInterval(() => {
     refresh();
-    if (++looks >= 15) clearInterval(newsTimer);
-  }, 20000);
+    looks++;
+    if (looks >= 60 || (!pending.length && looks >= 3)) clearInterval(newsTimer);
+  }, 5000);
 }
 
 // His line award: read here, only his own line saved (with his code, like his
@@ -474,13 +530,15 @@ async function saveAward() {
   const line = awardLine;
   $('award-save').disabled = true;
   awardMessage('Saving…');
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
   try {
     await update(mine.pay, mine.pay.answers || 'replies.json', async box => {
       const list = box ? await open(box, key) : [];
-      list.push({ id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`, line,
-                  at: new Date().toISOString() });
+      list.push({ id, line, at: new Date().toISOString() });
       return seal(list.slice(-30), key, (box && box.kdf) || draftBox.kdf);
     }, 'Line award');
+    pending.push({ id, line: '', words: `${monthName(line.month)} line award`, at: Date.now(), saved: true, date: null, label: null });
+    pendingChanged();
     awardLine = null;
     $('award-save').hidden = $('award-trips').hidden = true;
     awardMessage(`Saved. In a few minutes a draft with ${monthName(line.month)} shows at the top `
@@ -493,8 +551,9 @@ async function saveAward() {
   }
 }
 
-// A question before the reply (a time, a flight, a note), asked in place
-function ask(where, label, hint, build) {
+// A question before the reply (a time, a flight, a note), asked in place;
+// describe(answer): it in words, for showing it at once
+function ask(where, label, hint, build, describe) {
   const form = $('ask');
   $('ask-label').textContent = label;
   $('ask-input').placeholder = hint;
@@ -502,7 +561,7 @@ function ask(where, label, hint, build) {
   form.onsubmit = event => {
     event.preventDefault();
     const text = $('ask-input').value.trim().replace(/\s*\n\s*/g, ' ');   // one line
-    if (text) reply(build(text));
+    if (text) reply(build(text), null, describe ? describe(text) : null);
   };
   where.after(form);
   form.hidden = false;
@@ -524,8 +583,11 @@ function pick(date) {
   const day = days[i];
   $('day-title').textContent = day.title;
   $('day-sub').textContent = day.sub;
-  $('day-note').hidden = !day.note;
-  $('day-note').textContent = day.note || '';
+  // His changes to this day on their way show here at once
+  const coming = mine ? pending.filter(p => pendingDates([p]).has(date)) : [];
+  const note = [day.note, ...coming.map(p => `Your change: ${p.words} (updating the draft…).`)].filter(Boolean).join(' ');
+  $('day-note').hidden = !note;
+  $('day-note').textContent = note;
   $('day-items').replaceChildren(...day.items.map(([time, what, more]) => {
     const item = document.createElement('li');
     const words = element('span', what);
@@ -554,20 +616,25 @@ function pick(date) {
 // On his phone: what he can change about the day
 function dayActions(day) {
   const to = answering();
-  const groups = to ? dayButtons(to.actions[day.date]) : [];
+  const act = to && to.actions[day.date];
+  const groups = to ? dayButtons(act) : [];
   $('day-acts').hidden = !groups.length;
   $('day-acts').replaceChildren(...groups.flatMap(({ title, buttons }) => {
     const heading = document.createElement('p');
     heading.append(element('b', title));
     const row = document.createElement('div');
     row.className = 'chips';
+    // A trip's buttons, or the day off's; in words for showing at once
+    const label = act.trips.some(([trip]) => trip === title) ? title : null;
+    const said = text => ({ words: `${label || act.ref}: ${text}`, date: day.date, label });
     row.append(...buttons.map(button => {
-      const chip = element('button', button.text);
+      const done = !button.ask && pending.some(p => p.line === button.line);   // tapped, on its way
+      const chip = element('button', done ? `✓ ${button.text}` : button.text);
       chip.type = 'button';
-      chip.className = 'chip';
+      chip.className = done ? 'chip on' : 'chip';
       chip.addEventListener('click', () => button.ask
-        ? ask(row, button.ask, button.hint, button.line)
-        : reply(button.line));
+        ? ask(row, button.ask, button.hint, button.line, answer => said(`${button.text.replace('…', '')} ${answer}`))
+        : reply(button.line, null, said(button.text)));
       return chip;
     }));
     return [heading, row];
@@ -613,6 +680,7 @@ async function refresh() {
     const his = await opened(draftBox, HIS_KEY);
     if (his) {
       mine = his;
+      prunePending();                  // what the notifier has done comes off
       keep(KEY, his.her_key);           // his phone shows her page too
     } else if (draftBox.kdf.salt !== (saved(HIS_KEY) || {}).salt || !mine) {
       forget(HIS_KEY);                 // his code changed: asked for again
