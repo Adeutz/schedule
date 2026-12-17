@@ -362,6 +362,7 @@ function watchForNews() {
 // answers); the notifier puts it on the calendar as preliminary until AIMS has
 // that month, in a draft he Sends as usual
 const EMPLOYEE = 'award-employee';      // his employee number: finds his line; this phone only
+const LIP_LINE = 'award-lip';           // his last award's row, for his LIP Trip Calendar; this phone only
 let awardLine = null;
 
 const monthName = month => new Date(`${month}-01T12:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
@@ -381,6 +382,17 @@ function awardPanel() {
   $('award-emp-row').hidden = Boolean(saved(EMPLOYEE));
   $('lip-link').hidden = !mine.lip;
   if (mine.lip) $('lip-link').href = mine.lip;
+  $('lip-note').hidden = !mine.lip || !saved(LIP_LINE);
+}
+
+// Opening his LIP Trip Calendar copies his line from the last award read
+// here, for its "Paste from Schedule app" (it can't read this app itself)
+function copyForLip() {
+  const lip = saved(LIP_LINE);
+  if (!lip || !navigator.clipboard) return;
+  navigator.clipboard.writeText(JSON.stringify(lip)).then(
+    () => awardMessage(`Your ${monthName(lip.month)} line is copied: in LIP, tap “Paste from Schedule app” and paste it.`),
+    () => awardMessage("Couldn't copy your line for LIP. Add the line calendar PDF there instead."));
 }
 
 function pickAward() {
@@ -407,7 +419,8 @@ async function readAwardFile() {
   $('award-trips').hidden = $('award-save').hidden = true;
   awardMessage('Reading the PDF…');
   try {
-    const line = await readAward(file, saved(EMPLOYEE));
+    const read = await readAward(file, saved(EMPLOYEE));
+    const line = read && read.line;
     if (!line) {
       awardMessage(`Employee number ${saved(EMPLOYEE)} isn't in that PDF. Check the number and try again.`);
       $('award-emp').value = saved(EMPLOYEE);
@@ -420,6 +433,8 @@ async function readAwardFile() {
       return;
     }
     awardLine = line;
+    keep(LIP_LINE, read.lip);          // for his LIP Trip Calendar: copied when he opens it
+    $('lip-note').hidden = !mine.lip;
     const minutes = line.trips.reduce((sum, t) => {
       const [h, m] = (t.credit || '0:0').split(':').map(Number);
       return sum + h * 60 + m;
@@ -718,6 +733,7 @@ $('mine-send').addEventListener('click', () => reply('SEND', 'send'));
 $('award-pick').addEventListener('click', pickAward);
 $('award-file').addEventListener('change', readAwardFile);
 $('award-save').addEventListener('click', saveAward);
+$('lip-link').addEventListener('click', copyForLip);     // the link still opens it
 $('mine-note').addEventListener('click', () => ask(
   $('mine-note').parentElement, `A note for ${mine.wife}, in her email as you type it`,
   'Your words', text => `note: ${text}`));
