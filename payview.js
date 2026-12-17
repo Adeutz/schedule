@@ -7,7 +7,7 @@
 // github.js), encrypted with her key like everything here. What-ifs (a trip
 // he's thinking of picking up) stay on his phone.
 import { fromBase64, open, seal } from './crypto.js';
-import { readFile, update } from './github.js';
+import { readFile, readRaw, update } from './github.js';
 import {
   PREMIUMS, ESTIMATE, parseHours, withColon, hhmm, money, nextMonth, prevMonth, monthItems, monthPay, yearRows, yearTotals,
   goalPlan, rateFor, thresholdFor, workStats, taxedChecks, TAX_DEFAULTS,
@@ -30,6 +30,13 @@ let year = null;
 let editing = null;                     // {key, scope: 'day'|'list', kind, item, date}
 let status = '';
 let loadedFor = null;
+// Earlier versions of a month's pay (Alex, Dec 17; his phone only): kept by
+// the notifier each time the month's pay changed, in pay-copies-YYYY-MM.json
+// sealed with his key. copies[month]: {loading} | {list} | {error}
+const copies = {};
+let oldCopy = null;                     // {month, copy}: an earlier version showing instead of today's
+let frozen = false;                     // drawing an earlier version: nothing to change, no what-ifs
+const COPIES_FROM = '2026-12-17';       // the first day versions were kept
 
 const todayIso = () => {
   const d = new Date();
@@ -45,7 +52,8 @@ const dayName = d => new Date(`${d}T12:00`).toLocaleDateString('en-US', { weekda
 // 1650 -> '1650', 83.20 -> '83.2', 5.00 -> '5' (zeros dropped after the point only)
 const num = (n, digits = 2) => n == null ? '–'
   : Number(n).toFixed(digits).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-const canEdit = () => Boolean(ctx && ctx.edit);
+const canEdit = () => Boolean(ctx && ctx.edit) && !frozen;
+const hisPhone = () => Boolean(ctx && ctx.edit && ctx.hisKey);
 const decimal = () => { try { return localStorage.getItem(UNITS) === 'dec'; } catch { return false; } };
 const taxMode = () => { try { return localStorage.getItem(NET) === 'tax'; } catch { return false; } };
 const bluntPct = () => Math.round(((entries.settings || {}).take_home ?? 0.58) * 100);
@@ -160,6 +168,7 @@ export async function showPay(options) {
 export function payFocus(m, d) {
   if (!el) return;
   if (editing && editing.scope === 'day' && editing.date !== d) editing = null;
+  if (m !== month) oldCopy = null;      // an earlier version is for its own month only
   month = m;
   date = d;
   draw();
@@ -292,6 +301,21 @@ function monthSection() {
       : `Pay is kept here from ${monthName(trackFrom())} on.` }));
     return box;
   }
+  if (hisPhone()) box.append(copiesPanel());
+  const old = oldCopy && oldCopy.month === month ? oldCopy.copy : null;
+  if (old) {
+    box.classList.add('old');          // the whole section marked, between the two warnings
+    box.append(oldWarning(old, true));
+    asOf(old, () => monthBody(box));
+    box.append(oldWarning(old, false));
+    return box;
+  }
+  monthBody(box);
+  return box;
+}
+
+// The month's totals, summary and each trip and what it pays
+function monthBody(box) {
   const { items, p, pw } = computed(month);
   box.append(h('div', { class: 'stats' },
     stat(money(p.gross), 'Gross'),
@@ -310,7 +334,114 @@ function monthSection() {
       h('button', { class: 'chip', type: 'button', onclick: () => openForm({ key: 'new', scope: 'list', kind: 'extra', date: null }) },
         '+ Add to the month (HSM/SORT…)')));
   }
-  return box;
+}
+
+// ── Earlier versions ────────────────────────────────────────────────────────
+const when = iso => new Date(iso).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+// Today's pay and entries with a month put back as an earlier version had it:
+// its trips and last month's running into it, his entries for them, the
+// threshold it fell back on, his settings (the other months as they are now)
+function overlay(copy) {
+  const m = copy.month;
+  const prev = prevMonth(m);
+  const into = t => t.crosses && (t.end || '').slice(0, 7) >= m;
+  const trips = { ...(pay.trips || {}), [m]: (copy.trips || {})[m] || [] };
+  trips[prev] = [...((pay.trips || {})[prev] || []).filter(t => !into(t)), ...((copy.trips || {})[prev] || [])];
+  const months = { ...(entries.months || {}), [m]: copy.entry || {} };
+  const carried = Object.entries(copy.carried || {});
+  if (carried.length) {
+    const before = { ...(months[prev] || {}) };
+    before.trips = { ...(before.trips || {}) };
+    for (const [id, e] of carried) {
+      if (e) before.trips[id] = e;
+      else delete before.trips[id];
+    }
+    months[prev] = before;
+  }
+  if (copy.threshold && copy.threshold.from) {
+    months[copy.threshold.from] = { ...(months[copy.threshold.from] || {}), threshold: copy.threshold.value };
+  }
+  return { pay: { ...pay, trips }, entries: { ...entries, settings: copy.settings || entries.settings, months } };
+}
+
+// fn() drawn as an earlier version had the month (today's pay.js working it out)
+function asOf(copy, fn) {
+  const kept = [pay, entries, frozen];
+  ({ pay, entries } = overlay(copy));
+  frozen = true;
+  try {
+    return fn();
+  } finally {
+    [pay, entries, frozen] = kept;
+  }
+}
+
+// The big warning above and below an earlier version (his ask: "a big
+// disclaimer that says that this isn't the current up-to-date version")
+function oldWarning(copy, top) {
+  const back = h('button', { class: 'chip', type: 'button', onclick: () => { oldCopy = null; draw(); } }, 'Back to today\'s pay');
+  if (!top) return h('div', { class: 'pay-old-warning bottom' }, h('b', { text: '⚠ NOT CURRENT: an earlier version (above)' }), back);
+  return h('div', { class: 'pay-old-warning', role: 'alert' },
+    h('p', { class: 'old-big', text: '⚠ NOT CURRENT' }),
+    h('p', { text: `This isn't your up-to-date pay. It's ${monthName(month)} as it was from ${when(copy.from)} until ${when(copy.to)}.` }),
+    copy.why && copy.why.length ? h('p', { class: 'old-why', text: `What changed after: ${copy.why.join('; ')}.` }) : null,
+    back);
+}
+
+async function loadCopies(m) {
+  copies[m] = { loading: true };
+  draw();
+  try {
+    const box = await readRaw(ctx.edit, `pay-copies-${m}.json`);
+    if (box && box.kdf.salt !== ctx.hisKey.salt) throw new Error('made with an earlier code of yours');
+    const opened = box ? await open(box, fromBase64(ctx.hisKey.key)) : { copies: [] };
+    copies[m] = { list: (opened.copies || []).map(c => ({ ...c, month: m })) };
+  } catch (e) {
+    copies[m] = { error: e.message || 'not read' };
+  }
+  draw();
+}
+
+// His phone: the month's earlier versions, newest first, each with its pay
+// at a glance and what changed after it; one tapped shows in full
+function copiesPanel() {
+  const c = copies[month];
+  const wrap = h('div', { class: 'pay-copies' });
+  if (!c) {
+    wrap.append(h('button', { class: 'chip', type: 'button', onclick: () => loadCopies(month) }, '🕘 Earlier versions of this month\'s pay'));
+    return wrap;
+  }
+  if (c.loading) {
+    wrap.append(h('p', { class: 'sub', text: 'Looking for earlier versions…' }));
+    return wrap;
+  }
+  if (c.error) {
+    wrap.append(h('p', { class: 'sub pay-warn', text: `Earlier versions couldn't be read (${c.error}).` }),
+      h('button', { class: 'chip', type: 'button', onclick: () => loadCopies(month) }, 'Try again'));
+    return wrap;
+  }
+  const close = h('button', { class: 'link', type: 'button', onclick: () => { delete copies[month]; oldCopy = null; draw(); } }, 'Hide');
+  wrap.append(h('p', { class: 'copies-title' }, h('b', { text: 'Earlier versions' }), ' ', close));
+  if (!c.list.length) {
+    wrap.append(h('p', { class: 'sub', text: `None yet: a copy is kept each time this month's pay changes (your schedule or your entries), from ${dayName(COPIES_FROM)} on.` }));
+    return wrap;
+  }
+  const showing = oldCopy && oldCopy.month === month ? oldCopy.copy : null;
+  const latest = c.list[c.list.length - 1];
+  const rows = [h('li', {}, h('button', { class: `copy-row${showing ? '' : ' on'}`, type: 'button', onclick: () => { oldCopy = null; draw(); } },
+    h('span', {}, h('b', { text: 'Now' }), h('small', { text: `since ${when(latest.to)}` })),
+    h('span', { class: 'copy-fig', text: 'today\'s pay' })))];
+  for (const copy of [...c.list].reverse()) {
+    const p = asOf(copy, () => monthPay(month, monthItems(month, pay, entries), entries));
+    rows.push(h('li', {}, h('button', { class: `copy-row${showing === copy ? ' on' : ''}`, type: 'button',
+      onclick: () => { oldCopy = { month, copy }; draw(); el.querySelector('.pay-old-warning')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } },
+      h('span', {}, h('b', { text: `${when(copy.from)} – ${when(copy.to)}` }),
+        h('small', { text: copy.why && copy.why.length ? `Then: ${copy.why.join('; ')}` : '' })),
+      h('span', { class: 'copy-fig' }, h('b', { text: hrs(p.straight) }), h('small', { text: money(p.gross) })))));
+  }
+  wrap.append(h('ul', { class: 'copy-list' }, rows));
+  return wrap;
 }
 
 // Trapped PPE: premium credit under the threshold doesn't pay its premium
@@ -517,7 +648,7 @@ function itemRow(item, p, pw, where) {
   // The credit big at the right edge, where it's quick to check against his
   // pay app (Alex, Dec 16); premium, per diem and what it pays under it
   const has = item.entered || item.estimated;
-  const details = has ? [item.entered ? null : 'est.', item.premium ? `${item.premium}%` : null,
+  const details = has ? [item.entered ? null : frozen && item.est && item.est.how ? `est. (${item.est.how})` : 'est.', item.premium ? `${item.premium}%` : null,
     item.perDiem ? `${money(item.perDiem)} pd` : null, earned != null ? `pays ${money(earned)}` : null].filter(Boolean).join(' · ') : '';
   const figure = has
     ? [h('b', { class: 'fig-h', text: `${item.entered ? '' : '~'}${hrs(item.credit)}` }), details ? h('small', { text: details }) : null]
