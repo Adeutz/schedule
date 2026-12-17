@@ -301,7 +301,8 @@ function monthSection() {
   if (p.missing) box.append(h('p', { class: 'sub pay-warn', text: `${p.missing} still need${p.missing > 1 ? '' : 's'} credit (TRP and the like can't be estimated).` }));
   if (p.estimates) box.append(h('p', { class: 'sub', text: `${p.estimates} trip${p.estimates > 1 ? 's are' : ' is'} estimated from the calendar (est.)`
     + (canEdit() ? '; tap one to enter its real credit.' : '.') }));
-  box.append(pw ? compare(p, pw, items) : summary(p));
+  if (pw) box.append(compare(p, pw, items), summary(pw, { whatIf: true }));
+  else box.append(summary(p));
   box.append(h('ul', { class: 'paylist' }, items.map(i => itemRow(i, p, pw, 'list'))));
   if (editing && editing.scope === 'list' && editing.key === 'new') box.append(form(editing));
   if (canEdit()) {
@@ -423,7 +424,22 @@ function compare(p, pw, items) {
       h('span', { class: 'sub', text: 'On this phone only.' })));
 }
 
-function summary(p) {
+// Each PPE carryover on its own line (its trip, the carried hours and their
+// premium), then any extra pay he added, each by name — as his pay report
+// lists them (Alex, Dec 17)
+function extraRows(p, row) {
+  const carried = p.extraList.filter(x => x.ppe);
+  return [
+    ...carried.map(x => row(`${hrs(x.ppe.hours)} PPE carryover at ${x.ppe.premium}% · ${x.ppe.trip}`, `+${hrs(x.credit)}`)),
+    carried.length ? row(`(premium on their days in ${shortMonth(nextMonth(month))}, paid now, outside the threshold)`, '', 'sum-note') : null,
+    ...p.extraList.filter(x => !x.ppe).map(x => row(x.label, `+${hrs(x.credit)}`)),
+  ].filter(Boolean);
+}
+
+// The month's pay summary; with whatIf, the same for the month as it would be
+// with his what-ifs (Alex, Dec 17: "exactly what my pay app will look like
+// when the what-if becomes true"), under the Now | What if card
+function summary(p, { whatIf = false } = {}) {
   const t = p.ppe;
   const row = (label, value, cls) => h('div', { class: `sum-row${cls ? ` ${cls}` : ''}` },
     h('span', {}, ...[].concat(label)), h('span', { class: 'sum-v', text: value }));
@@ -432,24 +448,24 @@ function summary(p) {
   const fromAward = !t.thresholdFrom && ((entries.months || {})[month] || {}).threshold_from === 'award';
   const threshold = [t.threshold == null ? 'Threshold (not set)'
     : `Threshold${t.thresholdFrom ? ` (using ${shortMonth(t.thresholdFrom)}'s)` : fromAward ? ' (line value)' : ''}`];
-  if (canEdit()) {
+  if (canEdit() && !whatIf) {
     threshold.push(' ', h('button', { class: 'link', type: 'button', onclick: () => openForm({ key: 'threshold', scope: 'list' }) },
       t.threshold == null || t.thresholdFrom ? `Set ${shortMonth(month)}'s` : 'Change'));
   }
-  const extras = p.extras ? [row('Extra pay (HSM/SORT, carryover…)', `+${hrs(p.extras)}`)] : [];
-  const box = h('div', { class: 'pay-sum' },
-    h('p', { class: 'sum-title', text: 'Pay summary' }),
+  const box = h('div', { class: `pay-sum${whatIf ? ' pay-whatif-sum' : ''}` },
+    h('p', { class: 'sum-title', text: whatIf ? 'Pay summary if the what-if happens' : 'Pay summary' }),
     row(threshold, t.threshold == null ? '–' : hrs(t.threshold)),
     row('PP eligible', hrs(t.premiumCredit)),
     row('Total credit', hrs(p.credit)),
+    p.carryIn ? row(`incl. ${hrs(p.carryIn)} carried in from ${shortMonth(prevMonth(month))} (straight time)`, '', 'sum-note') : null,
     ...t.levels.filter(l => !l.trapped).map(l => row(`${hrs(l.hours)} premium at ${l.premium}%`, `+${hrs(l.extra)}`)),
     ...trappedRows(t, row),
-    ...extras,
+    ...extraRows(p, row),
     row('Total pay in straight time', hrs(p.straight), 'total'),
     row(`× $${num(p.rate)}/hr`, money(p.gross), 'gross'));
-  if (editing && editing.key === 'threshold') box.append(form(editing));
+  if (editing && editing.key === 'threshold' && !whatIf) box.append(form(editing));
   // Each check's net: his blunt 58%, or taxes worked out (the switch at the bottom)
-  const n = nets(month, p);
+  const n = whatIf ? nets(month, p, { month, small: p.checks.small.gross, big: p.checks.big.gross }) : nets(month, p);
   const three = (label, a, b, cls) => h('div', { class: `sum-row three${cls ? ` ${cls}` : ''}` }, h('span', { text: label }),
     h('span', { class: 'sum-v', text: a }), h('span', { class: 'sum-v', text: b }));
   const checks = h('div', { class: 'pay-sum' },
@@ -465,7 +481,8 @@ function summary(p) {
     row('After monthly expenses', money(n.takeHome - ((entries.settings || {}).expenses ?? 0))),
     row('Yearly pace', money(p.yearPace)),
     p.perDay == null ? null : row('Credit per day flown', hrs(p.perDay)));
-  return h('div', {}, box, checks, rest);
+  // (the what-if's per diem, days and take-home are on the card above)
+  return h('div', {}, box, checks, whatIf ? null : rest);
 }
 
 function itemRow(item, p, pw, where) {
