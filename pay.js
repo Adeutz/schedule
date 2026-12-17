@@ -97,6 +97,13 @@ function datesOf(start, end) {
   return out;
 }
 
+// '2026-12-30' + 3 -> '2027-01-02'
+function addDays(day, n) {
+  const d = new Date(`${day}T12:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
 export function estimate(trip, settings = {}) {
   if (!trip || trip.allday) return null;
   const s = { ...ESTIMATE };
@@ -179,15 +186,51 @@ export function monthItems(month, pay, entries, whatIfs = []) {
                  perDiem: line.per_diem || 0, days: line.days ?? null, entered: line.credit != null, orphan: false, line });
   }
   // What-ifs (his phone): a trip he might pick up, or one he might swap a
-  // trip of his for — the trip it replaces is out of the what-if's pay
+  // trip of his for — the trip it replaces is out of the what-if's pay. One
+  // running into next month is paid like a trip: its days here, the carried
+  // days' premium now as PPE carryover; last month's what-ifs running into
+  // this one bring their last days here, at straight time. (whatIfs may hold
+  // last month's too: those dated before this month are the carried ones.)
+  const first = `${month}-01`;
+  const swappedBy = new Map();
   for (const w of whatIfs) {
-    items.push({ id: w.id, kind: 'whatif', label: w.label || 'What if', date: w.date || null, credit: w.credit ?? 0,
-                 premium: w.premium || null, perDiem: w.per_diem || 0, days: w.days ?? null,
-                 entered: true, orphan: false, line: w, replaces: w.replaces || null });
+    if (w.replaces) swappedBy.set(w.replaces, w.id);
+    if (!w.date) {
+      items.push({ id: w.id, kind: 'whatif', label: w.label || 'What if', date: null, credit: w.credit ?? 0,
+                   premium: w.premium || null, perDiem: w.per_diem || 0, days: w.days ?? null,
+                   entered: true, orphan: false, line: w, replaces: w.replaces || null, whatIfId: w.id });
+      continue;
+    }
+    const total = Math.max(1, Math.round(w.days || 1));
+    const dates = datesOf(w.date, addDays(w.date, total - 1));
+    const here = dates.filter(d => d.startsWith(month)).length;
+    if (!here) continue;
+    const whole = w.credit ?? 0;
+    if (w.date < first) {
+      items.push({ id: `carry:${w.id}`, kind: 'whatif', label: w.label || 'What if', date: first,
+                   credit: round2(whole * here / total), premium: null, perDiem: 0, days: here,
+                   entered: true, orphan: false, line: w, carried: true, entryMonth: w.date.slice(0, 7), whatIfId: w.id });
+      continue;
+    }
+    const credit = here < total ? round2(whole * here / total) : whole;
+    const carry = round2(whole - credit);
+    items.push({ id: w.id, kind: 'whatif', label: w.label || 'What if', date: w.date, credit, whole, carry, total,
+                 premium: w.premium || null, perDiem: w.per_diem || 0, days: w.days != null ? here : null,
+                 entered: true, orphan: false, line: w, replaces: w.replaces || null, whatIfId: w.id });
+    if (w.premium > 100 && carry > 0) {
+      items.push({ id: `ppex:${w.id}`, kind: 'extra', label: `${w.label || 'What if'} PPE carryover`, date: w.date,
+                   credit: round2(carry * (w.premium - 100) / 100), premium: null, perDiem: 0, days: null,
+                   entered: true, orphan: false, auto: true, whatIf: true, whatIfId: w.id });
+    }
   }
-  const swapped = new Set(whatIfs.filter(w => w.replaces).map(w => w.replaces));
+  // A swapped trip is out, with its PPE carryover, and its last days next month
   for (const item of items) {
-    if (swapped.has(item.id) || (item.kind === 'extra' && item.auto && swapped.has(item.id.replace(/^ppex:/, '')))) item.swappedOut = true;
+    const tripId = item.kind === 'carry' || (item.kind === 'extra' && item.auto && !item.whatIf)
+      ? item.id.replace(/^(ppex|carry):/, '') : item.kind === 'trip' ? item.id : null;
+    if (tripId && swappedBy.has(tripId)) {
+      item.swappedOut = true;
+      item.swappedBy = swappedBy.get(tripId);
+    }
   }
   // In day order (the month's own lines, with no day, last)
   return items.map((item, n) => [item, n])
