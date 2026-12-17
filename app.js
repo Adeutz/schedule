@@ -42,6 +42,30 @@ let newsTimer = null;           // after an answer from the page: looking for wh
 let view = 'weeks';             // the picture of the weeks, or the month view
 let month = null;               // '2026-12': the month the month view shows
 let comingDays = new Set();     // days his changes on their way touch (outlined)
+let pastMonths = null;            // history.json opened: the months before the schedule's
+let historyTried = false;       // looked for (once, the first time he goes back past them)
+
+// The months gone by, from history.json (her key: both phones open it) —
+// fetched only when the Month view goes back past the schedule's first month
+async function loadHistory() {
+  if (historyTried) return;
+  historyTried = true;
+  try {
+    pastMonths = await opened(await fetchFile('history.json'), KEY);
+  } catch {
+    pastMonths = null;
+  }
+}
+
+// Those months folded into what's on screen (the schedule's own days win)
+function addHistory(d) {
+  if (!pastMonths || !d || !d.cells || d.withHistory) return;
+  const first = (d.days && d.days.length && d.days[0].date) || '9999-12-31';
+  d.cells = { ...pastMonths.cells, ...d.cells };
+  d.totals = { ...(pastMonths.totals || {}), ...(d.totals || {}) };
+  d.days = [...(pastMonths.days || []).filter(day => day.date < first), ...(d.days || [])];
+  d.withHistory = true;
+}
 
 function saved(name) {
   try {
@@ -100,6 +124,7 @@ function render() {
   const draft = mine && mine.draft;
   const drafting = Boolean(draft && draft.page && seeing === 'draft');
   data = drafting ? draft.page : her;
+  addHistory(data);                     // the months gone by, once he's gone back to them
   $('mine').hidden = !mine;
   if (mine) minePanel(draft, drafting);
   if (!data) {
@@ -163,7 +188,7 @@ function drawMonth() {
   const months = monthsOf(Object.keys(data.cells));
   if (!months.includes(month)) month = picked && months.includes(picked.slice(0, 7)) ? picked.slice(0, 7) : months[0];
   const at = months.indexOf(month);
-  $('cal-prev').disabled = at <= 0;
+  $('cal-prev').disabled = at <= 0 && historyTried;     // earlier months may be in history.json
   $('cal-next').disabled = at >= months.length - 1;
   const [year, number] = month.split('-').map(Number);
   $('cal-title').textContent = dayName(`${month}-01`, { month: 'long', year: 'numeric' });
@@ -784,8 +809,16 @@ $('prev').addEventListener('click', () => step(-1));
 $('next').addEventListener('click', () => step(1));
 $('view-weeks').addEventListener('click', () => showView('weeks'));
 $('view-month').addEventListener('click', () => showView('month'));
-$('cal-prev').addEventListener('click', () => {
-  const months = monthsOf(Object.keys(data.cells));
+$('cal-prev').addEventListener('click', async () => {
+  let months = monthsOf(Object.keys(data.cells));
+  if (months.indexOf(month) <= 0 && !historyTried) {
+    // Back past the schedule's first month: the months gone by, fetched now
+    $('cal-prev').disabled = true;
+    await loadHistory();
+    addHistory(data);
+    days = data.days || days;
+    months = monthsOf(Object.keys(data.cells));
+  }
   month = months[Math.max(months.indexOf(month) - 1, 0)];
   drawMonth();
 });
