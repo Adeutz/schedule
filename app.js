@@ -442,8 +442,10 @@ async function readAwardFile() {
     // A trip carried in from the month before is already in AIMS
     const carried = t => t.start < `${line.month}-01`;
     const count = line.trips.filter(t => !carried(t)).length;
+    const lineValue = line.credit ? line.credit.replace(/^0+(?=\d)/, '') : '';
     awardMessage(`${monthName(line.month)}: ${count} trip${count === 1 ? '' : 's'}`
-      + (minutes ? `, ${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')} credit` : '')
+      + (lineValue ? `, line value ${lineValue} (the month's PPE threshold)`
+        : minutes ? `, ${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')} credit` : '')
       + `. Only this goes on the calendar, nothing else from the PDF.`);
     $('award-trips').replaceChildren(...line.trips.map(t => element('li',
       `${shortDay(t.start)}${t.end !== t.start ? ` – ${shortDay(t.end)}` : ''} · ${t.id}`
