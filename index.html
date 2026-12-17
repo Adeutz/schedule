@@ -159,6 +159,8 @@
     background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 4px;
     text-align: center;
   }
+  .stats.five { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+  .stats.five b { font-size: 16px; }
   .stats b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
   .stats span { display: block; font-size: 12px; color: var(--muted); line-height: 1.25; }
   .cal-part { font-size: 13px; margin: 6px 0 0; }
@@ -389,6 +391,7 @@
       <div><b id="stat-week"></b><span>Average per week</span></div>
       <div><b id="stat-nights"></b><span>Nights away</span></div>
       <div><b id="stat-off"></b><span>Days off</span></div>
+      <div id="stat-pay-box" hidden><b id="stat-pay"></b><span>Paid (straight)</span></div>
     </div>
     <p class="sub cal-part" id="cal-part" hidden></p>
     <div class="cal-grid cal-dow"><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
