@@ -191,6 +191,14 @@
   .bar.stay { background: #86b6ef; }
   .bar.away { background: #5b93d9; }
   .cell.prelim { border: 1.5px dashed var(--muted); }
+  .cell.pending { box-shadow: inset 0 0 0 2px #eda100; }          /* his change on its way */
+  .mine .pending-list {
+    list-style: none; margin: 10px 0 0; padding: 8px 12px; border-radius: 10px;
+    background: #f9eac9; color: #3a2c00; font-size: 14px;
+  }
+  .mine .pending-list li { margin: 2px 0; }
+  .mine .pending-list .pending-head { font-weight: 600; }
+  .chip.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
   .award summary { font-weight: 600; }
   .award .chips { margin-top: 10px; }
   .award a.chip { text-decoration: none; display: inline-flex; align-items: center; }
@@ -345,6 +353,7 @@
       </div>
     </div>
     <p class="sub" id="mine-none"></p>
+    <ul class="pending-list" id="mine-pending" hidden aria-live="polite"></ul>
     <p class="sub mine-last" id="mine-last" hidden></p>
     <p class="done" id="mine-done" hidden></p>
     <details class="award" id="award">
