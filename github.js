@@ -15,6 +15,24 @@ const url = (edit, file) => `https://api.github.com/repos/${edit.repo}/contents/
 const headers = edit => ({ Authorization: `Bearer ${edit.token}`, Accept: 'application/vnd.github+json',
                            'X-GitHub-Api-Version': '2022-11-28' });
 
+// What his phone reads from GitHub is also kept where the page's offline
+// copies are (sw.js's cache, under the page's own address for the file), so
+// in airplane mode the page has the newest he saw: his pay entries, his
+// pay's earlier versions, the schedule (Alex, Dec 18: what-ifs offline)
+const OFFLINE_CACHE = 'schedule-v1';    // sw.js's CACHE
+function keepOffline(file, data) {
+  try {
+    if (!self.caches) return;
+    const where = new URL(file, location.href).href;
+    caches.open(OFFLINE_CACHE)
+      .then(cache => cache.put(where, new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } })))
+      .catch(() => {});
+  } catch {}
+}
+
+// No answer at all (no signal, airplane mode), not GitHub saying no
+export const unreachable = e => !(e instanceof GitHubError);
+
 function refused(status) {
   return new GitHubError(status, `GitHub refused the page's token (${status}): it may have run out. Make a new one `
     + "and put it in config.json as 'schedule_page_pay_token'");
@@ -27,7 +45,9 @@ export async function readFile(edit, file) {
   if (response.status === 401 || response.status === 403) throw refused(response.status);
   if (!response.ok) throw new GitHubError(response.status, `GitHub said ${response.status}`);
   const body = await response.json();
-  return { data: JSON.parse(atob(body.content.replace(/\s/g, ''))), sha: body.sha };
+  const data = JSON.parse(atob(body.content.replace(/\s/g, '')));
+  keepOffline(file, data);
+  return { data, sha: body.sha };
 }
 
 // A file's newest content as GitHub has it, any size (raw), or null if none:
@@ -49,6 +69,7 @@ export async function readRaw(edit, file) {
   const data = await response.json();
   const etag = response.headers.get('ETag');
   if (etag) rawCopies.set(file, { etag, data });
+  keepOffline(file, data);
   return data;
 }
 
@@ -60,6 +81,7 @@ export async function writeFile(edit, file, data, sha, message = 'Update') {
   const response = await fetch(url(edit, file), { method: 'PUT', headers: headers(edit), body: JSON.stringify(body) });
   if (response.status === 401 || response.status === 403) throw refused(response.status);
   if (!response.ok) throw new GitHubError(response.status, `GitHub said ${response.status}`);
+  keepOffline(file, data);              // what he just saved is what airplane mode shows
 }
 
 // Read, change, write — once more if the file changed meanwhile. change(data
