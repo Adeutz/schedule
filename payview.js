@@ -7,7 +7,7 @@
 // github.js), encrypted with her key like everything here. What-ifs (a trip
 // he's thinking of picking up) stay on his phone.
 import { fromBase64, open, seal } from './crypto.js';
-import { readFile, readRaw, update } from './github.js';
+import { readFile, readRaw, update, unreachable } from './github.js';
 import {
   PREMIUMS, ESTIMATE, parseHours, withColon, hhmm, money, nextMonth, prevMonth, monthItems, monthPay, yearRows, yearTotals,
   goalPlan, rateFor, thresholdFor, workStats, taxedChecks, TAX_DEFAULTS,
@@ -100,19 +100,35 @@ const whatIfsFor = m => canEdit() ? savedWhatIfs()[m] || [] : [];
 // ── Reading and saving his entries ──────────────────────────────────────────
 const herKey = () => fromBase64(ctx.herKey.key);
 
+// Offline (Alex, Dec 18: what-ifs in airplane mode): his phone keeps what it
+// last read from GitHub (github.js), and shows that, saying so
+const READ_AT = 'pay-entries-read';     // when his phone last had his entries from GitHub
+let offline = false;
+const markRead = () => { try { localStorage.setItem(READ_AT, new Date().toISOString()); } catch {} };
+
+// A file as the page (or, offline, this phone's copy of it) has it; null if none
+async function pageCopy(name) {
+  const response = await fetch(`${name}?t=${Date.now()}`, { cache: 'no-store' });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
 async function loadEntries() {
   if (canEdit()) {                       // his phone asks GitHub itself: the page's copy can be a minute behind
-    const got = await readFile(ctx.edit, ENTRIES);
-    entries = got ? await open(got.data, herKey()) : null;
-    return;
+    try {
+      const got = await readFile(ctx.edit, ENTRIES);
+      entries = got ? await open(got.data, herKey()) : null;
+      offline = false;
+      markRead();
+      return;
+    } catch (e) {
+      if (!unreachable(e)) throw e;
+      offline = true;                    // no connection: the copy kept on this phone
+    }
   }
-  const response = await fetch(`${ENTRIES}?t=${Date.now()}`, { cache: 'no-store' });
-  if (response.status === 404) {
-    entries = null;
-    return;
-  }
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  entries = await open(await response.json(), herKey());
+  const box = await pageCopy(ENTRIES);
+  entries = box ? await open(box, herKey()) : null;
 }
 
 // A change to his entries, made to the newest copy and saved
@@ -130,8 +146,11 @@ async function save(change, what = 'Saved') {
     entries = fresh;
     status = what;
     editing = null;
+    offline = false;
+    markRead();
   } catch (e) {
     status = e.status === 401 || e.status === 403 ? `Couldn't save. ${e.message}.`
+      : unreachable(e) ? 'No connection: not saved. Try again once you\'re back online (what-ifs work without one).'
       : `Couldn't save (${e.message}). Check the connection and try again.`;
   }
   draw();
@@ -157,7 +176,9 @@ export async function showPay(options) {
       await loadEntries();
       loadedFor = key;
     } catch (e) {
-      el.replaceChildren(h('p', { class: 'sub', text: `Pay couldn't be loaded (${e.message}).` }));
+      el.replaceChildren(h('p', { class: 'sub', text: unreachable(e) && !navigator.onLine
+        ? 'No connection, and pay isn\'t kept on this phone yet: open it once with a connection.'
+        : `Pay couldn't be loaded (${e.message}).` }));
       return;
     }
   }
@@ -301,6 +322,12 @@ function monthSection() {
       : `Pay is kept here from ${monthName(trackFrom())} on.` }));
     return box;
   }
+  if (offline && canEdit()) {
+    let at = null;
+    try { at = localStorage.getItem(READ_AT); } catch {}
+    box.append(h('p', { class: 'sub pay-offline', text: `Offline: your entries as this phone last had them${at ? ` (${when(at)})` : ''}. `
+      + 'What-ifs work; saving waits for a connection.' }));
+  }
   if (hisPhone()) box.append(copiesPanel());
   const old = oldCopy && oldCopy.month === month ? oldCopy.copy : null;
   if (old) {
@@ -393,7 +420,13 @@ async function loadCopies(m) {
   copies[m] = { loading: true };
   draw();
   try {
-    const box = await readRaw(ctx.edit, `pay-copies-${m}.json`);
+    let box;
+    try {
+      box = await readRaw(ctx.edit, `pay-copies-${m}.json`);
+    } catch (e) {
+      if (!unreachable(e)) throw e;
+      box = await pageCopy(`pay-copies-${m}.json`);     // offline: as last read on this phone
+    }
     if (box && box.kdf.salt !== ctx.hisKey.salt) throw new Error('made with an earlier code of yours');
     const opened = box ? await open(box, fromBase64(ctx.hisKey.key)) : { copies: [] };
     copies[m] = { list: (opened.copies || []).map(c => ({ ...c, month: m })) };
