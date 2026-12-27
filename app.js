@@ -202,6 +202,8 @@ function drawMonth() {
     $('stat-week').textContent = totals.per_week;
     $('stat-nights').textContent = String(totals.nights);
     $('stat-off').textContent = totals.days_off == null ? '–' : String(totals.days_off);
+    $('stat-drives-box').hidden = totals.drives == null;       // a page saved before it was counted
+    $('stat-drives').textContent = String(totals.drives ?? '');
   }
   // Totals over part of the month: say which part, and why
   const short = date => dayName(date, { month: 'short', day: 'numeric' });
