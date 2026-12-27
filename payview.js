@@ -240,7 +240,6 @@ function topStat() {
     value = month >= trackFrom() ? computed(month).p.straight : old && old.credit != null ? old.credit : null;
   }
   box.hidden = value == null;
-  box.parentElement.classList.toggle('five', value != null);
   if (value != null) document.getElementById('stat-pay').textContent = hrs(value);
 }
 
