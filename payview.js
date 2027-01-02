@@ -10,7 +10,7 @@ import { fromBase64, open, seal } from './crypto.js';
 import { readFile, readRaw, update, unreachable } from './github.js';
 import {
   PREMIUMS, ESTIMATE, parseHours, withColon, hhmm, money, nextMonth, prevMonth, monthItems, monthPay, yearRows, yearTotals,
-  goalPlan, rateFor, thresholdFor, workStats, taxedChecks, TAX_DEFAULTS,
+  goalPlan, rateFor, thresholdFor, workStats, taxedChecks, TAX_DEFAULTS, BID_DAYS, payMonth, payDays, addDays,
 } from './pay.js';
 
 const WHAT_IFS = 'pay-what-ifs';        // {month: [what-if, ...]}, on his phone only
@@ -24,7 +24,8 @@ let pay = null;                         // pay.json opened
 let entries = null;                     // pay-entries.json opened
 let ctx = null;                         // {herKey: {salt, key}, kdf, edit: {repo, token, file, committer} | null}
 let goTo = null;                        // goTo(date): the calendar picks that day
-let month = null;                       // '2026-12': the month the calendar shows
+let shown = null;                       // '2026-12': the month the calendar shows
+let month = null;                       // '2026-12': the month whose pay shows (focus)
 let date = null;                        // '2026-12-15': the day picked
 let year = null;
 let editing = null;                     // {key, scope: 'day'|'list', kind, item, date}
@@ -42,13 +43,11 @@ const todayIso = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
-const thisMonth = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-};
+const thisMonth = () => payMonth(todayIso());
 const monthName = (m, style = 'long') => new Date(`${m}-15T12:00`).toLocaleDateString('en-US', { month: style, year: 'numeric' });
 const shortMonth = m => new Date(`${m}-15T12:00`).toLocaleDateString('en-US', { month: 'short' });
 const dayName = d => new Date(`${d}T12:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+const shortDay = d => new Date(`${d}T12:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 // 1650 -> '1650', 83.20 -> '83.2', 5.00 -> '5' (zeros dropped after the point only)
 const num = (n, digits = 2) => n == null ? '–'
   : Number(n).toFixed(digits).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
@@ -83,12 +82,15 @@ function h(tag, attrs = {}, ...kids) {
   return node;
 }
 
+// (by the month each is paid in, whichever it was saved under)
 function savedWhatIfs() {
+  const all = {};
   try {
-    return JSON.parse(localStorage.getItem(WHAT_IFS)) || {};
-  } catch {
-    return {};
-  }
+    for (const [m, list] of Object.entries(JSON.parse(localStorage.getItem(WHAT_IFS)) || {})) {
+      for (const w of list) (all[w.date ? payMonth(w.date) : m] ||= []).push(w);
+    }
+  } catch {}
+  return all;
 }
 function keepWhatIfs(all) {
   try {
@@ -163,11 +165,19 @@ const monthEntry = (all, m) => {
 };
 
 // ── What the page calls ─────────────────────────────────────────────────────
+// The pay that shows is the month the picked day is paid in: with January 31
+// or March 1 picked, February's. With no day of the calendar's month picked,
+// the calendar's month
+function focus(m, d) {
+  shown = m;
+  date = d;
+  month = d && d.slice(0, 7) === m ? payMonth(d) : m;
+}
+
 // The Month view is showing: its pay, for `month` and the day picked
 export async function showPay(options) {
   ({ section: el, dayBox: dayEl, payData: pay, context: ctx, goTo } = options);
-  month = options.month;
-  date = options.date;
+  focus(options.month, options.date);
   const key = `${ctx.herKey.key}|${Boolean(ctx.edit)}`;
   if (loadedFor !== key || !entries) {
     el.hidden = false;
@@ -189,9 +199,9 @@ export async function showPay(options) {
 export function payFocus(m, d) {
   if (!el) return;
   if (editing && editing.scope === 'day' && editing.date !== d) editing = null;
-  if (m !== month) oldCopy = null;      // an earlier version is for its own month only
-  month = m;
-  date = d;
+  const before = month;
+  focus(m, d);
+  if (month !== before) oldCopy = null;      // an earlier version is for its own month only
   draw();
 }
 
@@ -229,15 +239,16 @@ function whatIfsIn(items) {
   return [...before.map(w => ({ ...w, before: true })), ...whatIfsFor(month)];
 }
 
-// The month's paid straight time up with the calendar's totals, for a quick
-// look (Alex, Dec 16); the spreadsheet's credit for months before the app's
+// The month's paid straight time up with the calendar's totals (so for the
+// month the calendar shows), for a quick look (Alex, Dec 16); the
+// spreadsheet's credit for months before the app's
 function topStat() {
   const box = document.getElementById('stat-pay-box');
   if (!box) return;
   let value = null;
-  if (el && !el.hidden && entries && month) {
-    const old = (entries.history || {})[month];
-    value = month >= trackFrom() ? computed(month).p.straight : old && old.credit != null ? old.credit : null;
+  if (el && !el.hidden && entries && shown) {
+    const old = (entries.history || {})[shown];
+    value = shown >= trackFrom() ? computed(shown).p.straight : old && old.credit != null ? old.credit : null;
   }
   box.hidden = value == null;
   if (value != null) document.getElementById('stat-pay').textContent = hrs(value);
@@ -276,7 +287,7 @@ function covers(item, d) {
 
 function drawDay() {
   if (!dayEl) return;
-  if (!date || date.slice(0, 7) !== month || month < trackFrom()) {
+  if (!date || payMonth(date) !== month || month < trackFrom()) {
     dayEl.hidden = true;
     return;
   }
@@ -299,7 +310,8 @@ function drawDay() {
         onclick: () => openForm({ key: 'new', scope: 'day', kind: 'whatif', date }) }, 'What if I pick up…') : null,
       ...here.filter(i => i.kind === 'trip' && !i.orphan && !i.swappedOut && i.trip && i.trip.start > todayIso()).map(i =>
         h('button', { class: 'chip whatif-chip', type: 'button',
-                      onclick: () => openForm({ key: 'new', scope: 'day', kind: 'whatif', date: i.date, swap: i }) }, `What if I swap ${i.label}…`)),
+                      onclick: () => openForm({ key: 'new', scope: 'day', kind: 'whatif', date: i.date,      // the whole trip, its days next month too
+                                                swap: i.trip.crosses ? { ...i, credit: i.whole, days: i.trip.days } : i }) }, `What if I swap ${i.label}…`)),
       h('button', { class: 'chip', type: 'button', onclick: () => openForm({ key: 'new', scope: 'day', kind: 'line', date }) }, '+ Add pay to this day')) : null,
   ].filter(Boolean));
 }
@@ -320,6 +332,9 @@ function monthSection() {
       ? `From your spreadsheet: ${hrs(old.credit)} credit, ${money(old.pay)} gross.`
       : `Pay is kept here from ${monthName(trackFrom())} on.` }));
     return box;
+  }
+  if (month.slice(5) in BID_DAYS) {       // not quite the calendar's month
+    box.append(h('p', { class: 'sub pay-bid', text: `Bid month: ${payDays(month).map(shortDay).join(' – ')}` }));
   }
   if (offline && canEdit()) {
     let at = null;
@@ -371,7 +386,7 @@ const when = iso => new Date(iso).toLocaleString('en-US', { weekday: 'short', mo
 function overlay(copy) {
   const m = copy.month;
   const prev = prevMonth(m);
-  const into = t => t.crosses && (t.end || '').slice(0, 7) >= m;
+  const into = t => t.crosses && payMonth(t.end || '') >= m;
   const trips = { ...(pay.trips || {}), [m]: (copy.trips || {})[m] || [] };
   trips[prev] = [...((pay.trips || {})[prev] || []).filter(t => !into(t)), ...((copy.trips || {})[prev] || [])];
   const months = { ...(entries.months || {}), [m]: copy.entry || {} };
@@ -528,7 +543,7 @@ function whatIfWords(w) {
   const words = w.replaces
     ? `Swap ${w.replacesLabel || 'the trip'}${w.replacesCredit != null ? ` (${hrs(w.replacesCredit)})` : ''} for ${hrs(w.credit)}${premium}${days}`
     : `Pick up ${hrs(w.credit)}${premium}${days} on ${dayName(w.date)}`;
-  return w.before ? `${shortMonth(w.date.slice(0, 7))}: ${words} (its days in ${shortMonth(month)})` : words;
+  return w.before ? `${shortMonth(payMonth(w.date))}: ${words} (its days in ${shortMonth(month)})` : words;
 }
 
 // Clears the what-ifs this month shows: its own, and last month's reaching into it
@@ -587,14 +602,14 @@ function compare(p, pw, items) {
       h('span', { class: 'sub', text: 'On this phone only.' })));
 }
 
-// Each PPE carryover on its own line (its trip, the carried hours and their
+// Each PPE carryover on its own line (its trip, all of its hours and their
 // premium), then any extra pay he added, each by name — as his pay report
 // lists them (Alex, Dec 17)
 function extraRows(p, row) {
   const carried = p.extraList.filter(x => x.ppe);
   return [
     ...carried.map(x => row(`${hrs(x.ppe.hours)} PPE carryover at ${x.ppe.premium}% · ${x.ppe.trip}`, `+${hrs(x.credit)}`)),
-    carried.length ? row(`(premium on their days in ${shortMonth(nextMonth(month))}, paid now, outside the threshold)`, '', 'sum-note') : null,
+    carried.length ? row(`(all of ${carried.length > 1 ? 'their' : 'its'} premium is paid in ${shortMonth(month)}, outside the threshold)`, '', 'sum-note') : null,
     ...p.extraList.filter(x => !x.ppe).map(x => row(x.label, `+${hrs(x.credit)}`)),
   ].filter(Boolean);
 }
@@ -670,7 +685,7 @@ function itemRow(item, p, pw, where) {
   } else if (item.kind === 'whatif' && item.carry > 0) {
     sub = `${item.days} of ${item.total} days paid in ${shortMonth(month)} · ${hrs(item.whole)} in all`;
   } else if (item.auto) {
-    sub = `Premium on its days in ${shortMonth(nextMonth(month))}, paid now`;
+    sub = `All of its premium: ${hrs(item.ppe.hours)} at ${item.ppe.premium}%, paid in ${shortMonth(month)}`;
   } else if (where === 'list' && item.date) {
     sub = dayName(item.date);
   } else if (item.days) {
@@ -837,9 +852,10 @@ function form(what) {
   f.append(field('Per diem ($)', 'per_diem', isTrip ? e.per_diem || '' : item.perDiem || '', '0'));
   if (!isTrip) f.append(field('Days', 'days', item.days ?? '', 'for credit per day'));
   if (isTrip && trip.crosses) {
-    const into = shortMonth(nextMonth(trip.start.slice(0, 7)));
-    f.append(h('p', { class: 'sub', text: `Runs into ${into}: ${trip.days_here} of ${trip.days} days are paid in `
-      + `${shortMonth(trip.start.slice(0, 7))}, the rest in ${into} at straight time; any premium is all paid in ${shortMonth(trip.start.slice(0, 7))}.` }));
+    const from = shortMonth(payMonth(trip.start));
+    const into = shortMonth(nextMonth(payMonth(trip.start)));
+    f.append(h('p', { class: 'sub', text: `Runs into ${into}: ${trip.days_here} of ${trip.days} days are paid in ${from}, the rest in ${into} `
+      + `at straight time; any premium is all paid in ${from}, as PPE carryover.` }));
   }
   f.append(errors);
   const removable = what.key !== 'new' && (!isTrip || item.entered);
@@ -901,9 +917,10 @@ function whatIfForm(what) {
   f.append(premium);
   f.append(field('Per diem ($, optional)', 'per_diem', old && old.per_diem ? old.per_diem : '', '0'));
   f.append(field('Days (optional)', 'days', old && old.days != null ? old.days : '', swap ? String(swap.days || 1) : '1'));
-  if (Number((what.date || (old && old.date) || '').slice(8)) >= 24) {
-    f.append(h('p', { class: 'sub', text: `Days past ${shortMonth(month)}'s end are paid like your trips: `
-      + `their premium now as PPE carryover, their straight time in ${shortMonth(nextMonth(month))}.` }));
+  const end = payDays(month)[1];
+  if ((what.date || (old && old.date) || '') >= addDays(end, -7)) {
+    f.append(h('p', { class: 'sub', text: `Days past ${shortDay(end)} are paid in ${shortMonth(nextMonth(month))} at straight time; `
+      + `all of the premium is paid in ${shortMonth(month)}, as PPE carryover.` }));
   }
   f.append(errors, h('div', { class: 'row' },
     h('button', { class: 'go', type: 'submit' }, 'Calculate'),
@@ -979,7 +996,8 @@ function yearSection() {
         h('td', { text: r.pay == null ? '' : money(r.pay) }),
         h('td', { text: r.nights ?? '' }),
         h('td', { text: r.tafh == null ? '' : hrs(r.tafh) }));
-      if (r.tracked && goTo) tr.addEventListener('click', () => goTo(`${r.month}-01`));
+      const first = `${r.month}-01`;          // (March 1 is February's pay)
+      if (r.tracked && goTo) tr.addEventListener('click', () => goTo(payMonth(first) === r.month ? first : addDays(first, 1)));
       else if (!r.tracked && canEdit()) tr.addEventListener('click', () => openForm({ key: `history:${r.month}`, scope: 'list', month: r.month }));
       return tr;
     })),
