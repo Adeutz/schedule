@@ -70,16 +70,25 @@ export function parseLineCalendar(pages) {
       const num = its.find(i => /^\d{1,2}$/.test(i.s) && Math.abs(i.x - n.x) < 3 && i.y > n.y && i.y - n.y < 10);
       if (num) cols.push({ x: n.x, day: +num.s });
     }
+    // They run across the bid month, which isn't quite the calendar's:
+    // February's are 31, 1, 2 … 28, 1. Each one's calendar month, from the
+    // award's: -1 before it, 0 its own, 1 after
+    cols.sort((a, b) => a.x - b.x);
+    cols.forEach((c, i) => {
+      const last = cols[i - 1];
+      c.off = last ? last.off + (c.day < last.day ? 1 : 0) : cols[1] && c.day > cols[1].day ? -1 : 0;
+    });
     const cin = its.find(i => i.s === 'C/IN' && Math.abs(i.y - topY) < 1);
     const cout = its.find(i => i.s === 'C/Out' && Math.abs(i.y - topY) < 1);
-    if (cin) cols.push({ x: cin.x, day: 0 });
-    if (cout) cols.push({ x: cout.x, day: 99 });
+    if (cin) cols.push({ x: cin.x, day: 0, off: -1 });
+    if (cout) cols.push({ x: cout.x, day: 99, off: 1 });
     cols.sort((a, b) => a.x - b.x);
-    const dayAt = x => {
+    const colAt = x => {
       let best = null;
       for (const c of cols) if (!best || Math.abs(c.x - (x + 1)) < Math.abs(best.x - (x + 1))) best = c;
-      return best ? best.day : null;
+      return best || { day: null };
     };
+    const dayAt = x => colAt(x).day;
     const bottomY = Math.max(...names.map(i => i.y));
     const gridBottom = bottomY > topY + 50 ? bottomY - 2 : pg.height;
 
@@ -113,9 +122,10 @@ export function parseLineCalendar(pages) {
           report: rpt ? rpt.s : null, release: rel ? rel.s : null, credit: cr ? cr.s : null,
           carryIn: cinDate ? cinDate.s : null, carryOut: coutDate ? coutDate.s : null,
           labels: labelsLine.map(i => i.s),
+          off: [colAt(idIt.x).off || 0, colAt(rel ? rel.x : idIt.x).off || 0],
         });
       }
-      row.trips.sort((a, b) => a.startDay - b.startDay);
+      row.trips.sort((a, b) => a.off[0] - b.off[0] || a.startDay - b.startDay);
       for (const it of inRow) {
         if (!/^[A-Z0-9]{2,5}$/.test(it.s)) continue;
         if (row.trips.some(t => t.id === it.s && dayAt(it.x) === t.startDay)) continue;
@@ -124,9 +134,9 @@ export function parseLineCalendar(pages) {
         const en = inRow.find(i => Math.abs(i.y - (it.y - 12)) < 1.5 && Math.abs(i.x - it.x) < 4 && CLOCK.test(i.s));
         const day = dayAt(it.x);
         if (!st || !en || !day || day > 31) continue;
-        row.activities.push({ code: it.s, day, start: st.s, end: en.s });
+        row.activities.push({ code: it.s, day, start: st.s, end: en.s, off: colAt(it.x).off || 0 });
       }
-      row.activities.sort((a, b) => a.day - b.day);
+      row.activities.sort((a, b) => a.off - b.off || a.day - b.day);
       rows.push(row);
     });
   }
@@ -158,12 +168,12 @@ export function lineFrom(title, row) {
   const trips = [];
   for (const t of row.trips) {
     if (!t.report || !t.release) continue;
-    const start = t.startDay === 0 ? (t.carryIn && byName(t.carryIn)) : iso(year, month0, t.startDay);
-    const end = t.endDay === 99 ? (t.carryOut && byName(t.carryOut)) : iso(year, month0, t.endDay);
+    const start = t.startDay === 0 ? (t.carryIn && byName(t.carryIn)) : iso(year, month0 + t.off[0], t.startDay);
+    const end = t.endDay === 99 ? (t.carryOut && byName(t.carryOut)) : iso(year, month0 + t.off[1], t.endDay);
     if (!start || !end) continue;
     trips.push({ id: t.id, start, report: t.report, end, release: t.release, credit: t.credit || '', places: t.labels });
   }
-  const other = row.activities.map(a => ({ code: a.code, date: iso(year, month0, a.day), start: a.start, end: a.end }));
+  const other = row.activities.map(a => ({ code: a.code, date: iso(year, month0 + a.off, a.day), start: a.start, end: a.end }));
   return { month: `${year}-${pad(month0 + 1)}`, credit: row.credit || '', trips, other };
 }
 
@@ -179,6 +189,8 @@ export async function readAward(file, employee) {
   if (!row) return null;
   const line = lineFrom(title, row);
   // For LIP: his row and the open lines ('Open-12', no names), never anyone else's
-  const open = rows.filter(r => !r.emp && /^Open-\d+$/i.test(r.label));
-  return { line, lip: { lipLine: 1, month: line.month, title, row, open } };
+  // (as LIP reads the PDF itself: without the columns' months)
+  const plain = r => ({ ...r, trips: r.trips.map(({ off, ...t }) => t), activities: r.activities.map(({ off, ...a }) => a) });
+  const open = rows.filter(r => !r.emp && /^Open-\d+$/i.test(r.label)).map(plain);
+  return { line, lip: { lipLine: 1, month: line.month, title, row: plain(row), open } };
 }
