@@ -63,6 +63,21 @@ export const prevMonth = month => {
   return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
 };
 
+// He's paid by the airline's bid months (Jan 2), which aren't quite the
+// calendar's: January ends on the 30th, and February takes in January 31 and
+// March 1. (pay_page.py's pay_month and pay_days are the same.)
+export const BID_DAYS = { '01': ['01-01', '01-30'], '02': ['01-31', '03-01'], '03': ['03-02', '03-31'] };
+
+// The month a day is paid in: '2027-01-31' -> '2027-02'
+export const payMonth = day => ['01-31', '03-01'].includes(day.slice(5)) ? `${day.slice(0, 4)}-02` : day.slice(0, 7);
+
+// A pay month's first and last day: '2027-02' -> ['2027-01-31', '2027-03-01']
+export function payDays(month) {
+  const [y, m] = month.split('-').map(Number);
+  const own = BID_DAYS[month.slice(5)];
+  return own ? own.map(day => `${y}-${day}`) : [`${month}-01`, new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)];
+}
+
 // The pay rate in effect in a month: the last one from that month or before
 export function rateFor(settings, month) {
   const rates = [...(settings.rates || [])].sort((a, b) => a.from.localeCompare(b.from));
@@ -98,7 +113,7 @@ function datesOf(start, end) {
 }
 
 // '2026-12-30' + 3 -> '2027-01-02'
-function addDays(day, n) {
+export function addDays(day, n) {
   const d = new Date(`${day}T12:00Z`);
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
@@ -124,16 +139,27 @@ export function estimate(trip, settings = {}) {
 
 // A trip into the next month is paid by its days (Alex's rule, Dec 16): its
 // days in the month it starts there, the rest the month after, at straight
-// time. A premium trip's whole premium is paid in the month it starts — the
-// carried days' part as "PPE carryover", straight-time hours outside the
-// threshold (his sheet's PPEXOVER).
+// time.
 const shareHere = (trip, whole) =>
   trip && trip.crosses && trip.days ? whole * (trip.days_here ?? trip.days) / trip.days : whole;
+
+// Such a trip at a premium: the premium on the whole trip is paid in the month
+// it starts, as "PPE carryover" (his sheet's PPEXOVER) — straight-time hours
+// outside the threshold, so none of the trip is among the month's premium
+// credit (his rule, Dec 16; worked out so since Jan 2: a 20:00 trip at 150%
+// with 2 of its 4 days here pays 10:00 + 10:00 here, 10:00 next month).
+function ppeCarryover(item, name, more) {
+  item.premiumCarried = true;
+  return { id: `ppex:${item.id}`, kind: 'extra', label: `${item.label} PPE carryover`, date: item.date,
+           credit: round2(item.whole * (item.premium - 100) / 100), premium: null, perDiem: 0, days: null,
+           entered: true, orphan: false, auto: true, ppe: { hours: item.whole, premium: item.premium, trip: name }, ...more };
+}
 
 // Everything the month pays for, each on the day it starts (date; null for
 // lines that belong to the month as a whole): its trips and all-day codes
 // (pay.json), the PPE carryover of those running into next month, the days
 // last month's trips ran into this one, its lines, and (his phone) what-ifs.
+// Months are the ones he's paid by (payMonth).
 // Each: {id, kind: 'trip'|'carry'|'line'|'extra'|'whatif', label, date,
 // credit (this month's part), premium, perDiem, days, entered, orphan,
 // entryMonth / entryId (where its entry is kept), line, auto}
@@ -148,12 +174,7 @@ export function monthItems(month, pay, entries, whatIfs = []) {
   const add = (trip, e, orphan) => {
     const item = tripItem(trip, e, month, orphan, settings);
     items.push(item);
-    if (item.entered && !orphan && item.premium > 100 && item.carry > 0) {
-      items.push({ id: `ppex:${trip.id}`, kind: 'extra', label: `${trip.trip} PPE carryover`, date: trip.start,
-                   credit: round2(item.carry * (item.premium - 100) / 100), premium: null, perDiem: 0, days: null,
-                   entered: true, orphan: false, auto: true,
-                   ppe: { hours: item.carry, premium: item.premium, trip: trip.trip } });
-    }
+    if (item.entered && !orphan && item.premium > 100 && item.carry > 0) items.push(ppeCarryover(item, trip.trip));
   };
   for (const trip of onCalendar) {
     seen.add(trip.id);
@@ -170,13 +191,14 @@ export function monthItems(month, pay, entries, whatIfs = []) {
   }
   // The days last month's trips ran into this one
   const before = prevMonth(month);
+  const [first] = payDays(month);
   for (const trip of (pay.trips || {})[before] || []) {
-    if (!trip.crosses || trip.end.slice(0, 7) < month) continue;
+    if (!trip.crosses || payMonth(trip.end) < month) continue;
     const e = ((months[before] || {}).trips || {})[trip.id];
     const typed = e && e.credit != null;
     const est = typed ? null : estimate(trip, settings);
     const whole = typed ? e.credit : est ? est.credit : null;
-    items.push({ id: `carry:${trip.id}`, kind: 'carry', label: trip.trip, trip, date: `${month}-01`,
+    items.push({ id: `carry:${trip.id}`, kind: 'carry', label: trip.trip, trip, date: first,
                  credit: whole == null ? null : round2(whole - shareHere(trip, whole)), premium: null, perDiem: 0,
                  days: trip.days - (trip.days_here ?? trip.days), entered: typed, estimated: Boolean(est), est,
                  orphan: false, entryMonth: before, entryId: trip.id, e });
@@ -188,11 +210,10 @@ export function monthItems(month, pay, entries, whatIfs = []) {
   }
   // What-ifs (his phone): a trip he might pick up, or one he might swap a
   // trip of his for — the trip it replaces is out of the what-if's pay. One
-  // running into next month is paid like a trip: its days here, the carried
-  // days' premium now as PPE carryover; last month's what-ifs running into
-  // this one bring their last days here, at straight time. (whatIfs may hold
-  // last month's too: those dated before this month are the carried ones.)
-  const first = `${month}-01`;
+  // running into next month is paid like a trip: its days here, all of its
+  // premium now as PPE carryover; last month's what-ifs running into this one
+  // bring their last days here, at straight time. (whatIfs may hold last
+  // month's too: those dated before this month are the carried ones.)
   const swappedBy = new Map();
   for (const w of whatIfs) {
     if (w.replaces) swappedBy.set(w.replaces, w.id);
@@ -204,25 +225,24 @@ export function monthItems(month, pay, entries, whatIfs = []) {
     }
     const total = Math.max(1, Math.round(w.days || 1));
     const dates = datesOf(w.date, addDays(w.date, total - 1));
-    const here = dates.filter(d => d.startsWith(month)).length;
+    const here = dates.filter(d => payMonth(d) === month).length;
     if (!here) continue;
     const whole = w.credit ?? 0;
     if (w.date < first) {
       items.push({ id: `carry:${w.id}`, kind: 'whatif', label: w.label || 'What if', date: first,
                    credit: round2(whole * here / total), premium: null, perDiem: 0, days: here,
-                   entered: true, orphan: false, line: w, carried: true, entryMonth: w.date.slice(0, 7), whatIfId: w.id });
+                   entered: true, orphan: false, line: w, carried: true, entryMonth: payMonth(w.date), whatIfId: w.id });
       continue;
     }
     const credit = here < total ? round2(whole * here / total) : whole;
     const carry = round2(whole - credit);
-    items.push({ id: w.id, kind: 'whatif', label: w.label || 'What if', date: w.date, credit, whole, carry, total,
-                 premium: w.premium || null, perDiem: w.per_diem || 0, days: w.days != null ? here : null,
-                 entered: true, orphan: false, line: w, replaces: w.replaces || null, whatIfId: w.id });
+    const item = { id: w.id, kind: 'whatif', label: w.label || 'What if', date: w.date, credit, whole, carry, total,
+                   premium: w.premium || null, perDiem: w.per_diem || 0, days: w.days != null ? here : null,
+                   entered: true, orphan: false, line: w, replaces: w.replaces || null, whatIfId: w.id };
+    items.push(item);
     if (w.premium > 100 && carry > 0) {
-      items.push({ id: `ppex:${w.id}`, kind: 'extra', label: `${w.label || 'What if'} PPE carryover`, date: w.date,
-                   credit: round2(carry * (w.premium - 100) / 100), premium: null, perDiem: 0, days: null,
-                   entered: true, orphan: false, auto: true, whatIf: true, whatIfId: w.id,
-                   ppe: { hours: carry, premium: w.premium, trip: w.replaces ? `what-if swap for ${w.replacesLabel || 'a trip'}` : 'what-if pickup' } });
+      items.push(ppeCarryover(item, w.replaces ? `what-if swap for ${w.replacesLabel || 'a trip'}` : 'what-if pickup',
+                              { whatIf: true, whatIfId: w.id }));
     }
   }
   // A swapped trip is out, with its PPE carryover, and its last days next month
@@ -285,11 +305,12 @@ function premiumLevels(parts) {
 // reserve day with no flying), and not TRP or the other all-day codes
 export function daysWorked(month, items) {
   const days = new Set();
+  const [first] = payDays(month);
   const used = trip => !trip.reserve || Object.values(trip.block || {}).some(([fly, ride]) => fly + ride > 0);
   const add = (from, count) => {
     for (let n = 0, d = new Date(`${from}T12:00Z`); n < count; n++, d.setUTCDate(d.getUTCDate() + 1)) {
       const day = d.toISOString().slice(0, 10);
-      if (day.startsWith(month)) days.add(day);
+      if (payMonth(day) === month) days.add(day);
     }
   };
   for (const item of items) {
@@ -299,10 +320,10 @@ export function daysWorked(month, items) {
     }
     const trip = item.trip;
     if (!trip || trip.allday || item.orphan || !['trip', 'carry'].includes(item.kind) || !used(trip)) continue;
-    const from = item.kind === 'carry' ? `${month}-01` : trip.start;
+    const from = item.kind === 'carry' ? first : trip.start;
     for (let d = new Date(`${from}T12:00Z`); d <= new Date(`${trip.end || trip.start}T12:00Z`); d.setUTCDate(d.getUTCDate() + 1)) {
       const day = d.toISOString().slice(0, 10);
-      if (day.startsWith(month)) days.add(day);
+      if (payMonth(day) === month) days.add(day);
     }
   }
   return days.size;
@@ -316,8 +337,9 @@ export function monthPay(month, items, entries) {
   const extras = round2(counted.filter(i => i.kind === 'extra').reduce((s, i) => s + i.credit, 0));
   const threshold = thresholdFor(entries, month);
   const trappedRate = settings.trapped_rate ?? 100;
-  // Premium credit, highest premium first
-  const premium = counted.filter(i => i.kind !== 'extra' && i.premium > 100 && i.credit > 0)
+  // Premium credit, highest premium first (not a trip running into next
+  // month: all of its premium is its PPE carryover, among the extras)
+  const premium = counted.filter(i => i.kind !== 'extra' && i.premium > 100 && i.credit > 0 && !i.premiumCarried)
     .sort((a, b) => b.premium - a.premium);
   const premiumCredit = round2(premium.reduce((s, i) => s + i.credit, 0));
   const above = threshold.value == null ? premiumCredit : Math.max(0, credit - threshold.value);
