@@ -18,6 +18,7 @@ import { dayAt, isoDate, firstPick, monthDays, monthsOf } from './days.js';
 import { mailto, dayButtons } from './reply.js';
 import { showPay, payFocus, hidePay, reloadPay } from './payview.js';
 import { readAward } from './award.js';
+import { payDays } from './pay.js';
 
 const KEY = 'schedule-key';             // {salt, key}: her code's key, on this phone only
 const HIS_KEY = 'schedule-draft-key';   // {salt, key}: his code's key, on his phone only
@@ -531,7 +532,7 @@ async function readAwardFile() {
       return sum + h * 60 + m;
     }, 0);
     // A trip carried in from the month before is already in AIMS
-    const carried = t => t.start < `${line.month}-01`;
+    const carried = t => t.start < payDays(line.month)[0];
     const count = line.trips.filter(t => !carried(t)).length;
     const lineValue = line.credit ? line.credit.replace(/^0+(?=\d)/, '') : '';
     awardMessage(`${monthName(line.month)}: ${count} trip${count === 1 ? '' : 's'}`
